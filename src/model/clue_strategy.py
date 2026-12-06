@@ -83,13 +83,11 @@ class ClueStrategyEngine:
             return 0.04, "估值已高度收敛(省钱不买)"
 
         # Tier S: Z-rank total value / avg / count, or 音像文件/收藏纪念 high-value clues
-        if (
-            t in (ClueType.RARITY_TOTAL_VALUE, ClueType.RARITY_AVG_VALUE, ClueType.RARITY_COUNT)
-            and (cand.rarity_hint == "Z" or "Z" in cand.title or "z级" in txt)
-        ):
+        if cand.rarity_hint == "Z" or "Z级" in cand.title or "z级" in txt:
             if any(k in cand.title for k in ("总价", "总价值", "平均", "均价")):
                 return 0.56, "T1核心(Z级价值)"
-            return 0.44, "T1核心(Z级数量)"
+            if any(k in cand.title for k in ("数量", "件", "个", "占格")) or t in (ClueType.RARITY_COUNT, ClueType.RARITY_TILES):
+                return 0.44, "T1核心(Z级数量)"
 
         if any(k in cand.title for k in ("音像文件", "收藏纪念", "audio-visual", "collectibles")):
             if any(k in cand.title for k in ("总价", "总价值", "平均", "均价")):
@@ -98,10 +96,14 @@ class ClueStrategyEngine:
                 return 0.42, "T1高价品类轮廓/品质"
             return 0.30, "T2高价品类数量"
 
+        # Single-item tile-size trivia ("随机1件最高品质藏品的占格数为?格") is LOW value — catch before 最高品质!
+        if "随机" in cand.title and "占格" in cand.title and "最多" not in cand.title:
+            return 0.08, "T4单件占格线索(避坑)"
+
         # Tier A: Full-board quality/color/silhouette reveal or max item value / max rarity / multi-item reveals
-        if any(k in cand.title for k in ("最高价值", "最贵", "highest")):
-            return 0.44, "T1核心(最高价值锁定400w头奖)"
-        if "最高品质" in cand.title:
+        if any(k in cand.title for k in ("最高价值", "最贵", "highest")) and "显示" not in cand.title:
+            return 0.44, "T1核心(最高价值锁定头奖)"
+        if "最高品质" in cand.title and "占格" not in cand.title and "随机" not in cand.title:
             return 0.50, "T1核心(本场最高品质锁定上限)"
         if "完整信息" in cand.title:
             is_multi = any(d in cand.title for d in ("2件", "3件", "4件"))
@@ -109,17 +111,18 @@ class ClueStrategyEngine:
         if "占格最多" in cand.title and any(k in cand.title for k in ("品质", "品类", "轮廓")):
             return 0.42, "T1大件藏品品质/品类揭示"
         if "随机显示" in cand.title and any(k in cand.title for k in ("品质", "轮廓", "品类")):
-            # Cheap multi-item board reveals (e.g. "随机显示3件藏品的品质和品类" for 1,000 in 大众场!)
-            is_3plus = any(d in cand.title for d in ("3件", "4件", "5件"))
+            # Only multi-item RARITY (品质) reveals strongly narrow valuation; category-only / outline-only
+            # clues on 1-3 random items rarely move E[V] enough to pay 600-1000 coins in 大众场!
+            is_3plus = any(d in cand.title for d in ("3件", "4件", "5件", "6件"))
             is_2 = "2件" in cand.title
             has_dual = ("品质" in cand.title and ("品类" in cand.title or "轮廓" in cand.title))
             if has_dual:
-                return (0.46 if is_3plus else (0.40 if is_2 else 0.32)), "T1随机揭示多维信息"
+                return (0.46 if is_3plus else (0.38 if is_2 else 0.28)), "T1随机揭示多维信息"
             if "品质" in cand.title:
-                return (0.44 if is_3plus else (0.38 if is_2 else 0.26)), "T2随机揭示品质"
+                return (0.42 if is_3plus else (0.32 if is_2 else 0.20)), "T2随机揭示品质"
             if "轮廓" in cand.title:
-                return (0.38 if is_3plus else (0.31 if is_2 else 0.20)), "T2随机揭示轮廓"
-            return (0.36 if is_3plus else (0.28 if is_2 else 0.16)), "T2随机揭示品类"
+                return (0.24 if is_3plus else (0.18 if is_2 else 0.12)), "T3随机揭示轮廓"
+            return (0.22 if is_3plus else (0.16 if is_2 else 0.10)), "T3随机揭示品类"
         if any(k in cand.title for k in ("所有", "全部", "品质", "颜色", "轮廓", "外框")) and not any(
             k in cand.title for k in ("工业物资", "日用服饰", "C级", "B级")
         ):
@@ -179,10 +182,10 @@ class ClueStrategyEngine:
     ) -> ClueDecision:
         """Pick the highest net-EV personal clue, or SKIP if all have negative net EV or exceed clue budget."""
         profile = ROOM_PROFILES.get(state.room, ROOM_PROFILES["富豪场"])
-        # Strict clue discipline: don't bleed sunk cost on expensive ordinary clues in High Roller,
-        # while still capturing ultra-cheap (<0.45% of box value, e.g. 1,000 in 大众场) multi-item board reveals!
-        ordinary_budget = int(profile.typical_value_mean * 0.018)
-        cheap_threshold = int(profile.typical_value_mean * 0.0045)
+        # Strict clue discipline: keep total ordinary clue spend <= 1.0% of typical box value
+        # (~2,950 in 大众场, ~28k in 新贵场, ~56k in 富豪场) so sunk costs don't bleed folds!
+        ordinary_budget = int(profile.typical_value_mean * 0.011)
+        cheap_threshold = int(profile.typical_value_mean * 0.0040)
         best_net = 0.0
         best_choice: Optional[Tuple[ClueCandidate, float, str]] = None
 
@@ -190,16 +193,16 @@ class ClueStrategyEngine:
             if cand.cost > available_balance * 0.15:
                 continue
             vr, label = self.classify_candidate_power(cand, state, val)
-            is_cheap_reveal = (cand.cost <= cheap_threshold and vr >= 0.30)
-            if state.round_num >= 4 and vr < 0.75 and not (cand.cost <= cheap_threshold and vr >= 0.36):
+            is_cheap_reveal = (cand.cost <= cheap_threshold and vr >= 0.40 and state.round_num <= 3)
+            if state.round_num >= 4 and vr < 0.75:
                 continue
             if vr < 0.75 and (clue_spent_so_far + cand.cost) > ordinary_budget:
                 continue
             voi = self.estimate_voi_coins(vr, val, state)
             if is_cheap_reveal:
-                # Cheap board reveals directly populate live CV + UI valuation bar!
-                voi *= 1.85
-            req_mult = 1.05 if vr >= 0.75 else (1.10 if is_cheap_reveal else 1.50)
+                # High-impact cheap board reveals (3+ rarities / full info) directly update live CV + UI bar!
+                voi *= 1.40
+            req_mult = 1.05 if vr >= 0.75 else (1.15 if is_cheap_reveal else 1.55)
             req_cost = cand.cost * req_mult
             net_ev = voi - req_cost
             if net_ev > best_net:
@@ -248,21 +251,23 @@ class ClueStrategyEngine:
             )
 
         profile = ROOM_PROFILES.get(state.room, ROOM_PROFILES["富豪场"])
-        ordinary_budget = int(profile.typical_value_mean * 0.022)
+        ordinary_budget = int(profile.typical_value_mean * 0.014)
         god_budget = int(profile.typical_value_mean * 0.055)
         best_net = 0.0
-        best_choice: Optional[Tuple[ClueCandidate, float, float, str]] = None
+        best_choice: Optional[Tuple[ClueCandidate, float, float, str, int]] = None
 
         for cand in candidates:
             vr, label = self.classify_candidate_power(cand, state, val)
+            if state.round_num >= 4 and vr < 0.75:
+                continue
             if vr < 0.75 and (clue_spent_so_far + cand.cost) > ordinary_budget:
                 continue
             if vr >= 0.75 and (clue_spent_so_far + cand.cost) > god_budget:
                 continue
             # Rare clue is EXCLUSIVE (opponents don't see it!), giving +20% exclusivity premium
             voi = self.estimate_voi_coins(vr, val, state) * 1.20
-            if cand.cost <= int(profile.typical_value_mean * 0.0045) and vr >= 0.36:
-                voi *= 1.65
+            if cand.cost <= int(profile.typical_value_mean * 0.0040) and vr >= 0.42:
+                voi *= 1.35
             cap_ratio = 0.075 if vr >= 0.75 else 0.03
             budget_rem = (god_budget if vr >= 0.75 else ordinary_budget) - clue_spent_so_far
             max_bid = int(min(voi * 0.75, available_balance * cap_ratio, max(0, budget_rem)))
@@ -270,7 +275,7 @@ class ClueStrategyEngine:
                 net_ev = voi - cand.cost
                 if net_ev > best_net:
                     best_net = net_ev
-                    best_choice = (cand, voi, vr, label)
+                    best_choice = (cand, voi, vr, label, max_bid)
 
         if best_choice is None:
             return ClueDecision(
@@ -281,7 +286,7 @@ class ClueStrategyEngine:
                 reason="珍贵线索当前竞价已超过边际信息价值，果断放弃防内卷。",
             )
 
-        cand, voi, vr, label = best_choice
+        cand, voi, vr, label, max_bid_capped = best_choice
         # Hidden rule: 3-second Blitz Lockout on fiercely contested God-Tier clues!
         early_fee = profile.early_bid_fees.get(state.round_num, 300_000)
         can_blitz = (
@@ -295,17 +300,16 @@ class ClueStrategyEngine:
             return ClueDecision(
                 action="WAIT_BLITZ_3S",
                 target_index=cand.index,
-                max_bid=int(min(voi * 0.85, available_balance * 0.20)),
+                max_bid=max_bid_capped,
                 expected_voi=voi,
                 use_3s_blitz_lock=True,
                 reason=f"★ 触发3秒锁死战术抢夺[{cand.index+1}] {label}！(VoI={voi:,.0f})",
             )
 
-        max_bid = int(min(voi * 0.80, available_balance * (0.18 if vr >= 0.75 else 0.08)))
         return ClueDecision(
             action="BID",
             target_index=cand.index,
-            max_bid=max_bid,
+            max_bid=max_bid_capped,
             expected_voi=voi,
-            reason=f"竞拍珍贵线索[{cand.index+1}] {label}：上限={max_bid:,.0f} (VoI={voi:,.0f}, 现价={cand.cost:,.0f})",
+            reason=f"竞拍珍贵线索[{cand.index+1}] {label}：上限={max_bid_capped:,.0f} (VoI={voi:,.0f}, 现价={cand.cost:,.0f})",
         )

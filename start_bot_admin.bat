@@ -7,6 +7,6 @@ if %errorlevel% neq 0 (
 cd /d "%~dp0"
 set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
 if not exist "%PYEXE%" set "PYEXE=python"
-echo Starting ZZZ 3.4 Auction Tycoon Bot (Admin)...
-"%PYEXE%" "%~dp0main.py"
+echo Starting ZZZ 3.4 Auction Tycoon Bot (Admin + Auto-Restart Supervisor)...
+"%PYEXE%" "%~dp0supervisor.py"
 if %errorlevel% neq 0 pause

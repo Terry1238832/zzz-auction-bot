@@ -15,6 +15,8 @@ data/raw_catalog/
 data/screen_probe.png
 data/match_history.jsonl
 data/match_results.jsonl
+data/supervisor.log
+data/restart.flag
 *.tmp
 *.tmp.*
 

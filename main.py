@@ -21,6 +21,7 @@ def main() -> None:
     parser.add_argument("--backtest", action="store_true", help="Run 4-player simulator benchmark across all rooms")
     parser.add_argument("--matches", type=int, default=80, help="Number of matches per room for --backtest")
     parser.add_argument("--check", action="store_true", help="Verify environment, catalog DB, and ZZZ window")
+    parser.add_argument("--auto-start", action="store_true", help="Automatically start live hosting on launch")
     args = parser.parse_args()
 
     if args.check:
@@ -54,8 +55,8 @@ def main() -> None:
 
     from src.app.hud_app import AuctionHUDApp
 
-    app = AuctionHUDApp()
-    app.run()
+    app = AuctionHUDApp(auto_start=args.auto_start)
+    sys.exit(app.run())
 
 
 if __name__ == "__main__":

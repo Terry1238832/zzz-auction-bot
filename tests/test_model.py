@@ -19,7 +19,9 @@ from src.model import (
     ClueType,
     DashedSlot,
     GridPackingSolver,
+    ROOM_PROFILES,
     ValuationEngine,
+    classify_clue_question,
     parse_clue_text,
 )
 from src.model.grid_packing import PlacedRect
@@ -140,3 +142,116 @@ def test_simulator_model_beats_opponents(catalog: CatalogDB):
     assert model_avg > naive_avg
     assert model_avg > afk_avg
     assert model_avg > 0
+
+
+def test_clue_parser_rejects_visual_reveals_and_classifies_questions():
+    # Regression for live bug: visual reveal with '最高价值' + '1件' MUST NOT parse as MAX_ITEM_VALUE=1!
+    assert parse_clue_text("随机显示1件最高价值藏品的品类。") is None
+    assert parse_clue_text("随机显示2件A级藏品的轮廓。") is None
+    assert parse_clue_text("随机显示3件音像文件类藏品的品质。") is None
+    assert parse_clue_text("随机1件最高品质藏品的占格数为6格。") is None
+    assert parse_clue_text("本场藏品的最高品质为？") is None
+    assert parse_clue_text("所有C级藏品的总数量为?件。") is None
+
+    # OCR typo '极' -> '级' still parses cleanly
+    c_ocr = parse_clue_text("所有A极藏品的平均单件价值为25,625。")
+    assert c_ocr is not None and c_ocr.clue_type == ClueType.RARITY_AVG_VALUE and c_ocr.rarity == "A" and c_ocr.value == 25625.0
+
+    # Question classifier extracts exact hints from '?' templates
+    t1, cat1, rar1 = classify_clue_question("所有Z级藏品的总价值为？")
+    assert t1 == ClueType.RARITY_TOTAL_VALUE and rar1 == "Z" and cat1 is None
+    t2, cat2, rar2 = classify_clue_question("本场藏品的最高品质为？")
+    assert t2 == ClueType.MAX_RARITY and rar2 is None
+    t3, cat3, rar3 = classify_clue_question("随机1件最高品质藏品的占格数为?格。")
+    assert t3 == ClueType.UNKNOWN
+
+
+def test_clue_strategy_avoids_single_item_tile_trap_and_caps_budget(catalog: CatalogDB):
+    eng_v = ValuationEngine(catalog, n_particles=1000, seed=5)
+    st = BoardState(room="大众场", round_num=2)
+    val = eng_v.evaluate(st)
+    cs = ClueStrategyEngine()
+
+    trap_cand = ClueCandidate(0, "随机1件最高品质藏品的占格数为?格。", 700)
+    vr_trap, _ = cs.classify_candidate_power(trap_cand, st, val)
+    assert vr_trap <= 0.10, f"Single-item tile trivia should be low value, got {vr_trap}"
+
+    z_cand = ClueCandidate(1, "所有Z级藏品的总价值为？", 50_000, rarity_hint="Z")
+    vr_z, _ = cs.classify_candidate_power(z_cand, BoardState(room="富豪场", round_num=2), val)
+    assert vr_z >= 0.50
+
+    dec = cs.decide_rare_clue_auction(
+        [ClueCandidate(0, "本场藏品的最高品质为？", 600, clue_type_hint=ClueType.MAX_RARITY)],
+        st, val, available_balance=1_500_000, clue_spent_so_far=2_000,
+    )
+    ordinary_budget = int(ROOM_PROFILES["大众场"].typical_value_mean * 0.014)
+    assert dec.max_bid <= max(0, ordinary_budget - 2_000)
+
+
+def test_partial_board_bottom_row_never_caps_total_tiles():
+    solver = GridPackingSolver(rows=10, cols=12)
+    # Only 2 items revealed in rows 0..3 -> must NOT cap t_max at 48!
+    t_min, t_max, t_hat = solver.estimate_occupied_tiles(
+        known_rects=[PlacedRect(0, 0, 2, 2), PlacedRect(2, 1, 2, 2)],
+        bottom_most_row_exclusive=4,
+        room_default_range=(92, 110),
+        board_fully_segmented=False,
+    )
+    assert t_min >= 92 and t_max >= 110 and t_hat >= 100.0
+
+
+def test_room_priors_aligned_and_god_clue_preserves_ess(catalog: CatalogDB):
+    for rname, lo, hi in [("大众场", 240_000, 295_000), ("新贵场", 1_650_000, 2_100_000), ("富豪场", 7_800_000, 9_500_000)]:
+        prof = ROOM_PROFILES[rname]
+        exp_item = 0.0
+        for r, rw in prof.rarity_weights.items():
+            pool = catalog.by_rarity[r]
+            w = catalog.item_weights(pool, rname)
+            exp_item += rw * float(np.sum(w * np.array([it.price for it in pool])))
+        est_36 = 36.0 * exp_item
+        assert lo <= est_36 <= hi, f"{rname} 36-item expectation {est_36:,.0f} outside [{lo:,}, {hi:,}]"
+
+    # God-Tier clue on partial board should NOT suffer ESS collapse from unrelated clues
+    eng = ValuationEngine(catalog, n_particles=1200, seed=19)
+    st = BoardState(
+        room="大众场",
+        round_num=4,
+        clues=[
+            Clue(ClueType.AVG_VALUE_PER_TILE, value=2800.0, tolerance=0.015),
+            Clue(ClueType.RARITY_TOTAL_VALUE, value=75000.0, rarity="B"),
+        ],
+        board_fully_segmented=False,
+    )
+    res = eng.evaluate(st)
+    assert res.god_clue_active and res.effective_sample_size > 800.0
+
+
+def test_zero_bid_leader_and_round4_vs_early_blitz(catalog: CatalogDB):
+    eng = ValuationEngine(catalog, n_particles=1500, seed=7)
+    pol = BiddingPolicyEngine(target_roi_margin=0.06)
+    items = (
+        [BoardItem(slot_id=i, shape="2x2", rarity="A") for i in range(1, 5)]
+        + [BoardItem(slot_id=i, shape="2x1", rarity="B") for i in range(5, 17)]
+        + [BoardItem(slot_id=i, shape="1x2", rarity="C") for i in range(17, 33)]
+    )
+    st_r1 = BoardState(room="大众场", round_num=1, items=items)
+    st_r4 = BoardState(room="大众场", round_num=4, items=items)
+    val = eng.evaluate(st_r4)
+
+    # Zero-bid am_i_highest_bidder must NOT HOLD at 0
+    dec0 = pol.decide_final_bid(
+        val, st_r4,
+        AuctionContext(current_highest_bid=0, am_i_highest_bidder=True, my_balance=1_500_000, my_bids_used=0, sunk_cost=0, seconds_left=25.0),
+    )
+    assert dec0.action != "HOLD"
+
+    # Normal Round 4 B* must be strictly higher than Round 1 Early-Blitz shaded B*
+    b1, _ = pol.compute_optimal_walkaway_bid(
+        val, st_r1,
+        AuctionContext(current_highest_bid=200_000, am_i_highest_bidder=False, my_balance=1_500_000, my_bids_used=0, sunk_cost=0, seconds_left=8.0, min_increment=20_000),
+    )
+    b4, _ = pol.compute_optimal_walkaway_bid(
+        val, st_r4,
+        AuctionContext(current_highest_bid=200_000, am_i_highest_bidder=False, my_balance=1_500_000, my_bids_used=0, sunk_cost=0, seconds_left=8.0, min_increment=20_000),
+    )
+    assert b4 > b1, f"Round 4 B* ({b4}) should exceed Round 1 early-blitz B* ({b1})"

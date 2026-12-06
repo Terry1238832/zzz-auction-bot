@@ -7,6 +7,7 @@ use_cls=False, intra_op_num_threads=4`) on calibrated single-line UI ROIs —
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -19,7 +20,7 @@ from PIL import Image
 
 from ..model.catalog import CatalogDB
 from ..model.clue_strategy import ClueCandidate
-from ..model.clues import Clue, ClueType, parse_clue_text
+from ..model.clues import Clue, ClueType, classify_clue_question, parse_clue_text
 from ..model.valuation import BoardItem
 from .calibration import CalibrationConfig
 from .win32_driver import WindowInfo
@@ -34,6 +35,7 @@ class GamePhase(str, Enum):
     PUBLIC_CLUE = "PUBLIC_CLUE"
     RARE_CLUE_AUCTION = "RARE_CLUE_AUCTION"
     FINAL_AUCTION = "FINAL_AUCTION"
+    BID_ALERT_MODAL = "BID_ALERT_MODAL"
     SETTLEMENT = "SETTLEMENT"
     WAREHOUSE_MODAL = "WAREHOUSE_MODAL"
 
@@ -111,6 +113,87 @@ class ScreenVision:
         self.catalog = catalog
         self.config = config
         self._ocr = None
+        self._cat_icon_templates: Optional[Dict[str, np.ndarray]] = None
+
+    def _get_cat_icon_templates(self) -> Dict[str, np.ndarray]:
+        if self._cat_icon_templates is None:
+            self._cat_icon_templates = {}
+            tpl_path = os.path.join(os.path.dirname(self.catalog.catalog_path), "category_icon_templates.npz")
+            if os.path.exists(tpl_path):
+                try:
+                    data = np.load(tpl_path)
+                    for k in data.files:
+                        self._cat_icon_templates[str(k)] = np.asarray(data[k], dtype=np.float32)
+                except Exception:
+                    pass
+        return self._cat_icon_templates
+
+    def _classify_item_patch(
+        self,
+        patch: np.ndarray,
+        rarity: Optional[str],
+        shape: Optional[str],
+    ) -> Tuple[Optional[str], Optional[int]]:
+        """
+        Classify the centered vector category icon (or full-art S/Z item sprite) inside a board tile patch.
+        Returns (category_or_None, exact_item_id_or_None). Takes <0.15ms per item!
+        """
+        ph, pw, _ = patch.shape
+        if ph < 18 or pw < 18:
+            return None, None
+        inner = patch[
+            int(ph * 0.12) : max(int(ph * 0.12) + 4, int(ph * 0.88)),
+            int(pw * 0.12) : max(int(pw * 0.12) + 4, int(pw * 0.88)),
+        ]
+        bg = np.median(inner.reshape(-1, 3), axis=0)
+        lum = inner.mean(axis=2)
+        bg_lum = float(bg.mean())
+        diff = np.linalg.norm(inner - bg, axis=2)
+        sat = inner.max(axis=2) - inner.min(axis=2)
+
+        # 1. Try monochrome white/light vector category icon template match
+        tpls = self._get_cat_icon_templates()
+        mask = (diff > 32.0) & (lum > bg_lum + 15.0) & (sat < 55.0)
+        ys, xs = np.where(mask)
+        if tpls and len(xs) >= 12:
+            y0, y1i = int(ys.min()), int(ys.max()) + 1
+            x0, x1i = int(xs.min()), int(xs.max()) + 1
+            ih, iw = y1i - y0, x1i - x0
+            if ih >= 8 and iw >= 8:
+                sub = mask[y0:y1i, x0:x1i].astype(np.float32)
+                side = max(ih, iw)
+                sq = np.zeros((side, side), dtype=np.float32)
+                sq[(side - ih) // 2 : (side - ih) // 2 + ih, (side - iw) // 2 : (side - iw) // 2 + iw] = sub
+                vec = np.array(
+                    Image.fromarray((sq * 255).astype(np.uint8)).resize((20, 20), Image.BILINEAR),
+                    dtype=np.float32,
+                ) / 255.0
+                std = float(vec.std())
+                if std > 1e-4:
+                    vec = (vec - vec.mean()) / (std + 1e-5)
+                    scored = sorted(
+                        ((k, float((vec * tv).mean())) for k, tv in tpls.items()),
+                        key=lambda kv: -kv[1],
+                    )
+                    best_k, best_sc = scored[0]
+                    second_sc = scored[1][1] if len(scored) > 1 else 0.0
+                    if best_sc >= 0.72 and (best_sc - second_sc) >= 0.14:
+                        return (None if best_k == "UNKNOWN_CUBE" else best_k), None
+
+        # 2. If high-rarity S/Z item shows a full-art sprite (NOT a matched vector icon), try exact icon lookup!
+        if rarity in ("S", "Z") and shape is not None:
+            non_bg_frac = float((diff > 40.0).mean())
+            if non_bg_frac >= 0.16:
+                try:
+                    matches = self.catalog.match_icon(patch, rarity=rarity, shape=shape, top_k=2)
+                    if matches:
+                        top_item, top_sc = matches[0]
+                        sec_sc = matches[1][1] if len(matches) > 1 else 0.0
+                        if top_sc >= 0.52 and (top_sc - sec_sc) >= 0.05:
+                            return top_item.category, top_item.id
+                except Exception:
+                    pass
+        return None, None
 
     def _get_ocr(self):
         if self._ocr is None:
@@ -216,6 +299,27 @@ class ScreenVision:
         red_ratio = float(((rbox[:, :, 0] > 145) & (rbox[:, :, 0] - rbox[:, :, 1] > 55)).mean())
         return green_ratio > 0.08 or red_ratio > 0.08
 
+    def _fast_check_bid_alert_modal(self, img: Image.Image) -> bool:
+        """
+        0.5ms pixel pre-filter for centered black-band in-game alert popup:
+        「出价过低，请按最新价格重新出价」 -> [ ✓ 确定 ]
+        Calibrated directly from live screenshot (media_1796547840154_bd815963.jpg):
+          - Full-width pitch-black band at y=0.422..0.568 (left & right wings mean < 28)
+          - Dimmed background above (y=0.34..0.39, mean < 72)
+          - Bright green checkmark circle on left of centered 「确定」 pill (x=0.430..0.458, y=0.560..0.600)
+        """
+        W, H = img.size
+        left_band = np.array(img.crop((int(0.04 * W), int(0.425 * H), int(0.24 * W), int(0.565 * H)))).astype(np.float32)
+        right_band = np.array(img.crop((int(0.76 * W), int(0.425 * H), int(0.96 * W), int(0.565 * H)))).astype(np.float32)
+        if float(left_band.mean()) > 28.0 or float(right_band.mean()) > 28.0:
+            return False
+        top_dim = np.array(img.crop((int(0.05 * W), int(0.34 * H), int(0.25 * W), int(0.395 * H)))).astype(np.float32)
+        if float(top_dim.mean()) > 75.0:
+            return False
+        gchk = np.array(img.crop((int(0.430 * W), int(0.560 * H), int(0.458 * W), int(0.600 * H)))).astype(np.float32)
+        green_ratio = float(((gchk[:, :, 1] > 135) & (gchk[:, :, 1] - gchk[:, :, 0] > 40) & (gchk[:, :, 1] - gchk[:, :, 2] > 40)).mean())
+        return green_ratio > 0.08
+
     def _fast_check_settlement_modal(self, img: Image.Image) -> bool:
         """
         0.5ms pixel pre-filter for BOTH Settlement modals:
@@ -251,7 +355,17 @@ class ScreenVision:
         if self._fast_check_match_confirm(img):
             return GamePhase.MATCH_CONFIRM, 1, 0.0, ["匹配成功(0.7ms秒检)"]
 
-        # 2. Instant 0.5ms check for Post-Win 「放入研究站仓库 -> 下一步」 modal!
+        # 2. Instant 0.5ms pre-filter + 35ms OCR for 「出价过低，请按最新价格重新出价 -> 确定」 modal!
+        if self._fast_check_bid_alert_modal(img):
+            alert_txt = self.ocr_line(img, "bid_alert_text")
+            btn_txt = self.ocr_line(img, "bid_alert_confirm_btn")
+            if (
+                "确定" in btn_txt
+                or any(k in alert_txt for k in ("出价过低", "重新出价", "最新价格", "价格", "确定"))
+            ):
+                return GamePhase.BID_ALERT_MODAL, 1, 0.0, [alert_txt, btn_txt]
+
+        # 3. Instant 0.5ms check for Post-Win 「放入研究站仓库 -> 下一步」 modal!
         if self._fast_check_warehouse_modal(img):
             wbtn = self.ocr_line(img, "warehouse_next_btn")
             if "下一步" in wbtn or "继续" in wbtn or "确认" in wbtn:
@@ -320,9 +434,9 @@ class ScreenVision:
                 leading_idx = idx
             nums = [n for n in _parse_int_tokens(price_txt) if n >= 100]
             cost = nums[-1] if nums else 1_000
-            parsed = parse_clue_text(text, source="candidate")
-            star_g = 6 if (parsed and parsed.clue_type == ClueType.AVG_VALUE_PER_TILE) else 3
-            if "最高品质" in text or "Z级" in text or "单格" in text:
+            ctype_h, cat_h, rar_h = classify_clue_question(text)
+            star_g = 6 if ctype_h == ClueType.AVG_VALUE_PER_TILE else 3
+            if ctype_h == ClueType.MAX_RARITY or rar_h == "Z" or "单格" in text:
                 star_g = max(star_g, 5)
             cands.append(
                 ClueCandidate(
@@ -330,9 +444,9 @@ class ScreenVision:
                     title=text,
                     cost=cost,
                     star_grade=star_g,
-                    clue_type_hint=parsed.clue_type if parsed else None,
-                    category_hint=parsed.category if parsed else None,
-                    rarity_hint=parsed.rarity if parsed else None,
+                    clue_type_hint=ctype_h,
+                    category_hint=cat_h,
+                    rarity_hint=rar_h,
                 )
             )
         return cands, leading_idx
@@ -382,18 +496,23 @@ class ScreenVision:
                     cell_state[r, c] = best_r if best_d < 95.0 else "D"
 
         def connected_across_border(r1: int, c1: int, r2: int, c2: int) -> bool:
-            if cell_state[r1, c1] != cell_state[r2, c2] or cell_state[r1, c1] in ("", "D"):
+            if cell_state[r1, c1] != cell_state[r2, c2] or cell_state[r1, c1] == "":
                 return False
+            half_x = max(2, int(round(cw * 0.048)))
+            half_y = max(2, int(round(ch * 0.048)))
+            # Solid grey (D) rectangles have bright uniform interior across internal cell borders (>95),
+            # whereas separate dashed 1x1 grey hint tiles have a dark gap between them!
+            thresh = 85.0 if cell_state[r1, c1] == "D" else 42.0
             if r1 == r2:
                 bx = int(round(max(c1, c2) * cw))
                 by0, by1 = int((r1 + 0.25) * ch), int((r1 + 0.75) * ch)
-                strip = arr[by0:by1, max(0, bx - 3) : min(W, bx + 4)]
-                return float(strip.mean(axis=(0, 2)).min()) > 42.0
+                strip = arr[by0:by1, max(0, bx - half_x) : min(W, bx + half_x + 1)]
+                return float(strip.mean(axis=(0, 2)).min()) > thresh
             else:
                 by = int(round(max(r1, r2) * ch))
                 bx0, bx1 = int((c1 + 0.25) * cw), int((c1 + 0.75) * cw)
-                strip = arr[max(0, by - 3) : min(H, by + 4), bx0:bx1]
-                return float(strip.mean(axis=(1, 2)).min()) > 42.0
+                strip = arr[max(0, by - half_y) : min(H, by + half_y + 1), bx0:bx1]
+                return float(strip.mean(axis=(1, 2)).min()) > thresh
 
         visited = np.zeros((rows, cols), dtype=bool)
         items: List[BoardItem] = []
@@ -404,11 +523,6 @@ class ScreenVision:
             for c in range(cols):
                 st = cell_state[r, c]
                 if visited[r, c] or not st:
-                    continue
-                if st == "D":
-                    visited[r, c] = True
-                    items.append(BoardItem(slot_id=sid, row=r, col=c, rarity=None, shape=None))
-                    sid += 1
                     continue
 
                 stack = [(r, c)]
@@ -425,11 +539,35 @@ class ScreenVision:
                                 stack.append((nr, nc))
                 rs = [p[0] for p in comp]
                 cs = [p[1] for p in comp]
-                h = max(rs) - min(rs) + 1
-                w = max(cs) - min(cs) + 1
-                shp = f"{w}x{h}" if (f"{w}x{h}" in valid_shapes and len(comp) == w * h) else None
-                items.append(BoardItem(slot_id=sid, row=min(rs), col=min(cs), shape=shp, rarity=st))
-                sid += 1
+                r0, r1p = min(rs), max(rs) + 1
+                c0, c1p = min(cs), max(cs) + 1
+                h = r1p - r0
+                w = c1p - c0
+                is_rect = (f"{w}x{h}" in valid_shapes and len(comp) == w * h)
+
+                patch = arr[int(r0 * ch) : int(r1p * ch), int(c0 * cw) : int(c1p * cw)]
+                if st == "D":
+                    # Multi-cell solid grey silhouette -> exact shape known, rarity unknown!
+                    # Single 1x1 grey tile -> usually a dashed 1-cell partial hint (shape unknown!)
+                    shp = f"{w}x{h}" if (is_rect and len(comp) >= 2) else None
+                    cat_hint, _ = self._classify_item_patch(patch, None, shp)
+                    items.append(BoardItem(slot_id=sid, row=r0, col=c0, shape=shp, rarity=None, category=cat_hint))
+                    sid += 1
+                else:
+                    shp = f"{w}x{h}" if is_rect else None
+                    cat_hint, exact_id = self._classify_item_patch(patch, st, shp)
+                    items.append(
+                        BoardItem(
+                            slot_id=sid,
+                            row=r0,
+                            col=c0,
+                            shape=shp,
+                            rarity=st,
+                            category=cat_hint,
+                            exact_item_id=exact_id,
+                        )
+                    )
+                    sid += 1
 
         bottom_row_excl = (max(occupied_rows) + 1) if occupied_rows else None
         return items, revealed_tiles, bottom_row_excl
@@ -448,11 +586,12 @@ class ScreenVision:
                 obs.my_balance = bal_nums[0]
             return obs
 
-        if obs.phase in (GamePhase.MATCH_CONFIRM, GamePhase.WAREHOUSE_MODAL, GamePhase.UNKNOWN):
+        if obs.phase in (GamePhase.MATCH_CONFIRM, GamePhase.BID_ALERT_MODAL, GamePhase.WAREHOUSE_MODAL, GamePhase.UNKNOWN):
             return obs
 
         if obs.phase == GamePhase.SETTLEMENT:
             hdr_txt = det_lines[0].upper() if det_lines else ""
+            nxt_txt = det_lines[1] if len(det_lines) > 1 else ""
             obs.settlement_won = ("WON" in hdr_txt)
             bval_line = self.ocr_line(img, "settlement_box_val")
             wcost_line = self.ocr_line(img, "settlement_winner_cost")
@@ -462,11 +601,16 @@ class ScreenVision:
             obs.raw_ocr_lines["settlement_winner_cost"] = [wcost_line]
             obs.raw_ocr_lines["settlement_1p_profit"] = [p1_line]
             obs.raw_ocr_lines["settlement_skip_hint"] = [skip_line]
-            obs.settlement_animating = any(k in skip_line for k in ("空白", "继续", "点击"))
-            nums = [n for n in _parse_int_tokens(bval_line) if n >= 1000]
+            # Require >= 20,000 so mid-roll count-up digits (like '1,713' on BID WON) are never captured as box_value!
+            nums = [n for n in _parse_int_tokens(bval_line) if n >= 20_000]
             obs.settlement_box_value = nums[0] if nums else None
             c_nums = [n for n in _parse_int_tokens(wcost_line) if n >= 1000]
             obs.settlement_winner_cost = c_nums[0] if c_nums else None
+            # LIVE FIX: On finished settlement modal, BOTH 「下一步」 and 「点击空白处继续」 are visible!
+            # Only treat as animating if 「下一步」+box_value are NOT yet visible!
+            has_next_btn = ("下一步" in nxt_txt) or ("下" in nxt_txt and "步" in nxt_txt)
+            has_skip_hint = any(k in skip_line for k in ("空白", "继续", "点击"))
+            obs.settlement_animating = has_skip_hint and not (has_next_btn and obs.settlement_box_value is not None)
             if obs.settlement_won and obs.settlement_box_value is not None and obs.settlement_winner_cost is not None:
                 obs.settlement_my_profit = obs.settlement_box_value - obs.settlement_winner_cost
             elif not obs.settlement_won:
@@ -505,6 +649,11 @@ class ScreenVision:
             obs.raw_ocr_lines["bid_status_area"] = [st_line]
             if "1/1" in st_line:
                 obs.personal_bought_this_round = True
+            # Capture any numeric personal clue that has already flipped from '?' to its revealed answer!
+            for c in obs.clue_candidates:
+                cl = parse_clue_text(c.title, source="personal")
+                if cl:
+                    obs.parsed_clues.append(cl)
 
         elif obs.phase == GamePhase.PUBLIC_CLUE:
             pub_line = self.ocr_line(img, "clue_log_panel")
@@ -515,6 +664,10 @@ class ScreenVision:
 
         elif obs.phase == GamePhase.RARE_CLUE_AUCTION:
             obs.clue_candidates, obs.leading_rare_clue_index = self.parse_clue_cards(img, check_lead_badges=True)
+            for c in obs.clue_candidates:
+                cl = parse_clue_text(c.title, source="rare")
+                if cl:
+                    obs.parsed_clues.append(cl)
 
         elif obs.phase == GamePhase.FINAL_AUCTION:
             row1_line = self.ocr_line(img, "bid_1st_row")
@@ -532,7 +685,10 @@ class ScreenVision:
             row1_nums = [n for n in _parse_int_tokens(row1_line) if n >= 1000]
             if row1_nums:
                 obs.current_highest_bid = row1_nums[0]
-            obs.am_i_highest_bidder = self._is_red_self_badge(img, "bid_1st_badge", min_ratio=0.045)
+            obs.am_i_highest_bidder = (
+                obs.current_highest_bid > 0
+                and self._is_red_self_badge(img, "bid_1st_badge", min_ratio=0.045)
+            )
 
             staged_nums = [n for n in _parse_int_tokens(staged_line) if n >= 1000]
             if staged_nums:

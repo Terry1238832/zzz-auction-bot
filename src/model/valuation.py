@@ -237,16 +237,30 @@ class ValuationEngine:
         if state.board_fully_segmented and known_items:
             return list(known_items)
 
-        known_tiles = sum(it.min_tiles() for it in known_items)
-        rem_tiles = max(0, int(round(t_hat)) - known_tiles)
-        if rem_tiles <= 2 and known_items:
+        # CRITICAL FIX: Unknown-shape slots (e.g. 1x1 dashed grey hint cells) sample full catalog items
+        # averaging ~2.80 tiles — NEVER count them as min_tiles()=1 or _synthesize_unseen_slots will
+        # double-count the remaining tiles and inflate total slot count from ~35 up to 55+!
+        expected_known_tiles = sum(
+            float(it.min_tiles()) if it.shape else (
+                0.5 * (it.min_tiles() + it.max_tiles()) if it.candidate_shapes else 2.80
+            )
+            for it in known_items
+        )
+        rem_tiles = max(0.0, float(t_hat) - expected_known_tiles)
+        if rem_tiles <= 2.5 and known_items:
             return list(known_items)
 
-        # Typical average tile size per item across catalog is ~2.75 tiles
+        # Typical average tile size per item across catalog is ~2.85 tiles;
+        # cap synthesized total slots at 38 when total_items is unknown so boards with many
+        # small 1x1/1x2 revealed items don't balloon into 42-46 phantom slots (+40k inflation)!
         if constraints["total_items"] is not None:
             n_extra = max(0, int(constraints["total_items"]) - len(known_items))
         else:
-            n_extra = max(1, int(round(rem_tiles / 2.75))) if rem_tiles > 0 else 0
+            n_extra = int(round(rem_tiles / 2.85)) if rem_tiles > 0 else 0
+            if known_items:
+                n_extra = min(n_extra, max(0, 38 - len(known_items)))
+            else:
+                n_extra = max(1, min(36, n_extra))
 
         slots = list(known_items)
         next_id = max((it.slot_id for it in slots), default=0) + 1
@@ -296,6 +310,7 @@ class ValuationEngine:
             right_most_col_exclusive=state.right_most_col_exclusive,
             explicit_total_tiles=constraints["total_tiles"],
             room_default_range=profile.typical_filled_tiles,
+            board_fully_segmented=state.board_fully_segmented,
         )
 
         all_slots = self._synthesize_unseen_slots(state, augmented_items, t_hat, constraints)
@@ -381,7 +396,9 @@ class ValuationEngine:
                     top_idx = np.argpartition(-keys, kth=k_pick - 1, axis=1)[:, :k_pick]
                     row_arange = np.arange(N)[:, None]
                     chosen_slots = np.array(eligible)[top_idx]
-                    forced_rarity_assignments[row_arange, chosen_slots] = r_idx
+                    valid_pick = keys[row_arange, top_idx] > -1e17
+                    cur_vals = forced_rarity_assignments[row_arange, chosen_slots]
+                    forced_rarity_assignments[row_arange, chosen_slots] = np.where(valid_pick, r_idx, cur_vals)
 
         # Sample each slot for all N particles
         constrained_rar_indices = {rar_to_idx[r] for r in rarity_counts.keys()}
@@ -432,105 +449,122 @@ class ValuationEngine:
 
         # 1. God-Tier Clue: Average value per occupied tile!
         god_clue_active = constraints["avg_vpt"] is not None
+        god_clue_replaced = False
         if god_clue_active:
             avg_vpt = float(constraints["avg_vpt"])
             tol = float(constraints["avg_vpt_tol"])
             if state.board_fully_segmented and augmented_items:
-                # Reweight particles directly by exact sum(price)/sum(tiles) == avg_vpt
+                # Reweight particles directly by exact sum(price)/sum(tiles) == avg_vpt.
+                # If all item shapes are known (total_tiles is deterministic), also compute the
+                # exact geometric lock V_god = avg_vpt * T so annealing of other clues NEVER dilutes it!
                 particle_vpt = total_vals / np.maximum(1.0, total_tiles)
                 sigma = max(1200.0, avg_vpt * tol * 2.5)
-                log_w += -0.5 * ((particle_vpt - avg_vpt) / sigma) ** 2
+                log_w_god = -0.5 * ((particle_vpt - avg_vpt) / sigma) ** 2
+                # Check if particle pool actually spans avg_vpt; if extreme jackpot box lies in tail,
+                # lock directly to exact avg_vpt * total_tiles!
+                if float(np.max(log_w_god)) < -4.0:
+                    total_vals = avg_vpt * total_tiles * self.rng.normal(1.0, tol, size=N)
+                    god_clue_replaced = True
+                else:
+                    log_w += log_w_god
                 notes.append(
                     f"★ 神级线索生效！单格均价={avg_vpt:,.0f} × 实测总格数={t_hat:.0f} → 基准估值 ≈ {avg_vpt*t_hat:,.0f}"
                 )
             else:
                 # Direct geometric product V = avg_vpt * T where T ~ [t_min, t_max]
-                # Fuse with particle board items if partial items exist!
+                # NOTE: Once total_vals is replaced by god_vals, skip independent prices_mat
+                # log-likelihoods below so we don't destroy ESS with uncorrelated particle noise!
                 t_draws = self.rng.uniform(t_min, t_max, size=N) if t_max > t_min else np.full(N, float(t_min))
                 god_vals = avg_vpt * t_draws * self.rng.normal(1.0, tol, size=N)
-                # Blend/replace total_vals using exact god-clue distribution constrained by any known items floor
                 known_min_sum = sum(min(it.price for it in slot_cands[j]) for j in range(len(augmented_items)))
                 total_vals = np.maximum(known_min_sum, god_vals)
+                god_clue_replaced = True
                 notes.append(
                     f"★ 神级线索锁定！单格均价={avg_vpt:,.0f} × 预估占格[{t_min}~{t_max}] → 核心区间 {avg_vpt*t_min:,.0f} ~ {avg_vpt*t_max:,.0f}"
                 )
 
-        # 2. Category counts / totals / averages / tiles
-        for cat_name, target_cnt in constraints["cat_counts"].items():
-            ci = cat_to_idx[cat_name]
-            cnts = (cat_mat == ci).sum(axis=1)
-            log_w += -0.5 * ((cnts - target_cnt) / 0.85) ** 2
+        # Scale-adaptive likelihood floors (so 大众场 272k clues like "所有C级总价值17,550" actually
+        # tighten the posterior instead of being washed out by a 富豪场-sized 80,000 sigma floor!)
+        room_scale = float(profile.typical_value_mean)
 
-        for cat_name, (target_tot, tol) in constraints["cat_totals"].items():
-            ci = cat_to_idx[cat_name]
-            tots = (prices_mat * (cat_mat == ci)).sum(axis=1)
-            sigma = max(60_000.0, target_tot * max(0.05, tol * 2.5))
-            log_w += -0.5 * ((tots - target_tot) / sigma) ** 2
+        if not god_clue_replaced:
+            # 2. Category counts / totals / averages / tiles
+            for cat_name, target_cnt in constraints["cat_counts"].items():
+                ci = cat_to_idx[cat_name]
+                cnts = (cat_mat == ci).sum(axis=1)
+                log_w += -0.5 * ((cnts - target_cnt) / 0.85) ** 2
 
-        for cat_name, (target_avg, tol) in constraints["cat_avgs"].items():
-            ci = cat_to_idx[cat_name]
-            mask_c = cat_mat == ci
-            cnts = mask_c.sum(axis=1)
-            avgs = (prices_mat * mask_c).sum(axis=1) / np.maximum(1, cnts)
-            sigma = max(40_000.0, target_avg * max(0.06, tol * 2.5))
-            log_w += np.where(cnts > 0, -0.5 * ((avgs - target_avg) / sigma) ** 2, -12.0)
+            for cat_name, (target_tot, tol) in constraints["cat_totals"].items():
+                ci = cat_to_idx[cat_name]
+                tots = (prices_mat * (cat_mat == ci)).sum(axis=1)
+                sigma = max(room_scale * 0.015, target_tot * max(0.05, tol * 2.5))
+                log_w += -0.5 * ((tots - target_tot) / sigma) ** 2
 
-        for cat_name, target_t in constraints["cat_tiles"].items():
-            ci = cat_to_idx[cat_name]
-            ts = (tiles_mat * (cat_mat == ci)).sum(axis=1)
-            log_w += -0.5 * ((ts - target_t) / 2.0) ** 2
+            for cat_name, (target_avg, tol) in constraints["cat_avgs"].items():
+                ci = cat_to_idx[cat_name]
+                mask_c = cat_mat == ci
+                cnts = mask_c.sum(axis=1)
+                avgs = (prices_mat * mask_c).sum(axis=1) / np.maximum(1, cnts)
+                sigma = max(room_scale * 0.010, target_avg * max(0.06, tol * 2.5))
+                log_w += np.where(cnts > 0, -0.5 * ((avgs - target_avg) / sigma) ** 2, -12.0)
 
-        # 3. Rarity totals, averages & tiles
-        for r_name, target_t in constraints["rarity_tiles"].items():
-            ri = rar_to_idx[r_name]
-            ts = (tiles_mat * (rar_mat == ri)).sum(axis=1)
-            log_w += -0.5 * ((ts - target_t) / 2.2) ** 2
+            for cat_name, target_t in constraints["cat_tiles"].items():
+                ci = cat_to_idx[cat_name]
+                ts = (tiles_mat * (cat_mat == ci)).sum(axis=1)
+                log_w += -0.5 * ((ts - target_t) / 2.0) ** 2
 
-        for r_name, (target_tot, tol) in constraints["rarity_totals"].items():
-            ri = rar_to_idx[r_name]
-            tots = (prices_mat * (rar_mat == ri)).sum(axis=1)
-            sigma = max(80_000.0, target_tot * max(0.05, tol * 2.5))
-            log_w += -0.5 * ((tots - target_tot) / sigma) ** 2
+            # 3. Rarity totals, averages & tiles
+            for r_name, target_t in constraints["rarity_tiles"].items():
+                ri = rar_to_idx[r_name]
+                ts = (tiles_mat * (rar_mat == ri)).sum(axis=1)
+                log_w += -0.5 * ((ts - target_t) / 2.2) ** 2
 
-        for r_name, (target_avg, tol) in constraints["rarity_avgs"].items():
-            ri = rar_to_idx[r_name]
-            mask_r = rar_mat == ri
-            cnts = mask_r.sum(axis=1)
-            avgs = (prices_mat * mask_r).sum(axis=1) / np.maximum(1, cnts)
-            sigma = max(50_000.0, target_avg * max(0.06, tol * 2.5))
-            log_w += np.where(cnts > 0, -0.5 * ((avgs - target_avg) / sigma) ** 2, -12.0)
+            for r_name, (target_tot, tol) in constraints["rarity_totals"].items():
+                ri = rar_to_idx[r_name]
+                tots = (prices_mat * (rar_mat == ri)).sum(axis=1)
+                floor_mult = 0.012 if r_name in ("B", "C") else 0.020
+                sigma = max(room_scale * floor_mult, target_tot * max(0.06, tol * 2.5))
+                log_w += -0.5 * ((tots - target_tot) / sigma) ** 2
 
-        # 4. Tile-size count & average clues
-        for ts, target_cnt in constraints["tile_size_counts"].items():
-            cnts = (tiles_mat == ts).sum(axis=1)
-            log_w += -0.5 * ((cnts - target_cnt) / 0.85) ** 2
+            for r_name, (target_avg, tol) in constraints["rarity_avgs"].items():
+                ri = rar_to_idx[r_name]
+                mask_r = rar_mat == ri
+                cnts = mask_r.sum(axis=1)
+                avgs = (prices_mat * mask_r).sum(axis=1) / np.maximum(1, cnts)
+                sigma = max(room_scale * 0.010, target_avg * max(0.06, tol * 2.5))
+                log_w += np.where(cnts > 0, -0.5 * ((avgs - target_avg) / sigma) ** 2, -12.0)
 
-        for ts, (target_avg, tol) in constraints["tile_size_avgs"].items():
-            mask_t = tiles_mat == ts
-            cnts = mask_t.sum(axis=1)
-            avgs = (prices_mat * mask_t).sum(axis=1) / np.maximum(1, cnts)
-            sigma = max(40_000.0, target_avg * max(0.06, tol * 2.5))
-            log_w += np.where(cnts > 0, -0.5 * ((avgs - target_avg) / sigma) ** 2, -12.0)
+            # 4. Tile-size count & average clues
+            for ts, target_cnt in constraints["tile_size_counts"].items():
+                cnts = (tiles_mat == ts).sum(axis=1)
+                log_w += -0.5 * ((cnts - target_cnt) / 0.85) ** 2
 
-        # 5. Max item value exact match (at least one item equals max_item_val)
-        if max_iv is not None:
-            p_max = prices_mat.max(axis=1)
-            log_w += -0.5 * ((p_max - max_iv) / max(30_000.0, max_iv * 0.04)) ** 2
+            for ts, (target_avg, tol) in constraints["tile_size_avgs"].items():
+                mask_t = tiles_mat == ts
+                cnts = mask_t.sum(axis=1)
+                avgs = (prices_mat * mask_t).sum(axis=1) / np.maximum(1, cnts)
+                sigma = max(room_scale * 0.010, target_avg * max(0.06, tol * 2.5))
+                log_w += np.where(cnts > 0, -0.5 * ((avgs - target_avg) / sigma) ** 2, -12.0)
+
+            # 5. Max item value exact match (at least one item equals max_item_val)
+            if max_iv is not None:
+                p_max = prices_mat.max(axis=1)
+                log_w += -0.5 * ((p_max - max_iv) / max(room_scale * 0.010, max_iv * 0.04)) ** 2
 
         # 6. Game UI 参考估值 [ui_lo ~ ui_hi]:
         # LIVE DISCOVERY: In ZZZ 3.4, top bar 「参考估值」 is ONLY the [min, max] sum of
-        # CURRENTLY REVEALED items on the board (excluding unrevealed dark cells)!
+        # CURRENTLY REVEALED items (plus applied clues) on the board!
         # Therefore:
         #   - ui_lo is ALWAYS a strict LOWER BOUND on the entire box (V_total >= ui_lo)!
-        #   - ui_hi ONLY acts as an upper bound when the board is fully revealed (or explicitly entered manually as full-box bound)!
+        #   - ui_hi ONLY acts as an upper bound when the board is fully segmented/revealed!
         ui_lo = constraints["ui_lo"]
         ui_hi = constraints["ui_hi"]
         if ui_lo is not None:
             below = np.maximum(0.0, ui_lo - total_vals)
-            log_w += -0.5 * (below / max(15_000.0, ui_lo * 0.02)) ** 2
+            log_w += -0.5 * (below / max(room_scale * 0.015, ui_lo * 0.02)) ** 2
         if ui_hi is not None and state.board_fully_segmented:
             above = np.maximum(0.0, total_vals - ui_hi)
-            log_w += -0.5 * (above / max(25_000.0, ui_hi * 0.02)) ** 2
+            log_w += -0.5 * (above / max(room_scale * 0.020, ui_hi * 0.02)) ** 2
 
         # 7. Weak empirical room prior (gentle anchor when God-Tier clue isn't present)
         if not god_clue_active and not state.board_fully_segmented:
@@ -543,19 +577,28 @@ class ValuationEngine:
         ess = float((w_sum ** 2) / max(1e-12, float((w ** 2).sum())))
 
         if ess < 40.0 and np.ptp(log_w) > 1e-6:
-            # Anneal likelihood temperature so posterior stays smooth instead of degenerating to 1 particle
-            lo_t, hi_t = 0.01, 1.0
-            for _ in range(12):
-                mid_t = 0.5 * (lo_t + hi_t)
-                wt = np.exp((log_w - log_w.max()) * mid_t)
-                ess_t = float((wt.sum() ** 2) / max(1e-12, float((wt ** 2).sum())))
-                if ess_t < 80.0:
-                    hi_t = mid_t
-                else:
-                    lo_t = mid_t
-            w = np.exp((log_w - log_w.max()) * lo_t)
-            ess = float((w.sum() ** 2) / max(1e-12, float((w ** 2).sum())))
-            notes.append("部分线索组合较紧，已自动启用退火平滑后验采样。")
+            # If God-Tier clue is active on a segmented board, NEVER dilute the exact avg_vpt * T lock
+            # by annealing it with conflicting secondary clues — directly sample around exact avg_vpt * T!
+            if god_clue_active and state.board_fully_segmented and augmented_items:
+                avg_vpt = float(constraints["avg_vpt"])
+                tol = float(constraints["avg_vpt_tol"])
+                total_vals = avg_vpt * total_tiles * self.rng.normal(1.0, max(0.015, tol), size=N)
+                w = np.ones(N, dtype=np.float64)
+                ess = float(N)
+            else:
+                # Anneal likelihood temperature so posterior stays smooth instead of degenerating to 1 particle
+                lo_t, hi_t = 0.01, 1.0
+                for _ in range(12):
+                    mid_t = 0.5 * (lo_t + hi_t)
+                    wt = np.exp((log_w - log_w.max()) * mid_t)
+                    ess_t = float((wt.sum() ** 2) / max(1e-12, float((wt ** 2).sum())))
+                    if ess_t < 80.0:
+                        hi_t = mid_t
+                    else:
+                        lo_t = mid_t
+                w = np.exp((log_w - log_w.max()) * lo_t)
+                ess = float((w.sum() ** 2) / max(1e-12, float((w ** 2).sum())))
+                notes.append("部分线索组合较紧，已自动启用退火平滑后验采样。")
 
         w /= w.sum()
 

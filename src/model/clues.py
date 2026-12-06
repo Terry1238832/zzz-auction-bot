@@ -86,22 +86,88 @@ def _detect_category(text: str) -> Optional[str]:
 
 
 def _detect_rarity(text: str) -> Optional[str]:
-    # Look for explicit Z/S/A/B/C rank markers
-    m = re.search(r"(?<![A-Za-z])([ZSABC])\s*(?:级|品|品质|阶|-?rank|rank)?(?![A-Za-z])", text, re.IGNORECASE)
+    # Look for explicit Z/S/A/B/C rank markers (also tolerate RapidOCR '极' typo for '级')
+    m = re.search(r"(?<![A-Za-z])([ZSABC])\s*(?:级|极|品|品质|阶|-?rank|rank)?(?![A-Za-z])", text, re.IGNORECASE)
     if m:
         return m.group(1).upper()
     return None
+
+
+def classify_clue_question(text: str) -> tuple[Optional[ClueType], Optional[str], Optional[str]]:
+    """
+    Classify an unrevealed clue card / question template (containing '?'/'？' instead of numbers)
+    into (clue_type_hint, category_hint, rarity_hint) for ClueStrategyEngine VoI ranking.
+    """
+    clean = text.strip()
+    if not clean:
+        return None, None, None
+    low = clean.lower()
+    cat = _detect_category(clean)
+    rar = _detect_rarity(clean)
+
+    if (
+        ("单格" in clean and ("平均" in clean or "均价" in clean or "价值" in clean))
+        or ("每格" in clean and ("平均" in clean or "价值" in clean))
+        or ("average value per" in low and "tile" in low)
+    ):
+        return ClueType.AVG_VALUE_PER_TILE, None, None
+    if any(k in clean for k in ("显示", "揭示", "轮廓", "完整信息")):
+        return None, cat, rar
+    if "最高品质" in clean and "占格" not in clean and "随机" not in clean:
+        return ClueType.MAX_RARITY, None, rar
+    if "随机" in clean and "占格" in clean:
+        return ClueType.UNKNOWN, cat, rar
+    if cat is not None:
+        if any(k in clean for k in ("平均", "均价")) or "average" in low or "avg" in low:
+            return ClueType.CATEGORY_AVG_VALUE, cat, None
+        if any(k in clean for k in ("总价", "总价值", "价值之和", "合计")) or "total value" in low:
+            return ClueType.CATEGORY_TOTAL_VALUE, cat, None
+        if any(k in clean for k in ("占格", "格子", "格数")) or "tile" in low:
+            return ClueType.CATEGORY_TILES, cat, None
+        if any(k in clean for k in ("数量", "件", "个")) or "count" in low:
+            return ClueType.CATEGORY_COUNT, cat, None
+    if rar is not None:
+        if any(k in clean for k in ("平均", "均价")) or "average" in low or "avg" in low:
+            return ClueType.RARITY_AVG_VALUE, None, rar
+        if any(k in clean for k in ("总价", "总价值", "合计")) or "total value" in low:
+            return ClueType.RARITY_TOTAL_VALUE, None, rar
+        if any(k in clean for k in ("占格", "格子", "格数")) or "tile" in low:
+            return ClueType.RARITY_TILES, None, rar
+        if any(k in clean for k in ("数量", "件", "个")) or "count" in low:
+            return ClueType.RARITY_COUNT, None, rar
+    if any(k in clean for k in ("总占格", "共占", "总格数")):
+        return ClueType.TOTAL_TILES, None, None
+    if any(k in clean for k in ("总数量", "藏品总数", "总件数")):
+        return ClueType.TOTAL_ITEMS, None, None
+    if any(k in clean for k in ("最高价值", "最贵", "最大价值")):
+        return ClueType.MAX_ITEM_VALUE, None, None
+    if any(k in clean for k in ("最低价值", "最便宜", "最小价值")):
+        return ClueType.MIN_ITEM_VALUE, None, None
+    return None, cat, rar
 
 
 def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
     """
     Parse a Chinese or English clue sentence (or shorthand like '单格均价 38500', 'Z=2', '音像均价 150w')
     into a structured Clue object.
+    Strictly rejects visual-reveal notices ('随机显示1件最高价值藏品的品类。') and unrevealed '?' questions
+    so they can NEVER corrupt Bayesian valuation with bogus numeric constraints like MAX_ITEM_VALUE=1!
     """
     clean = text.strip()
     if not clean:
         return None
     low = clean.lower()
+
+    # Reject visual board-reveal notifications & unrevealed question templates!
+    if any(k in clean for k in ("显示", "揭示", "轮廓", "完整信息")):
+        return None
+    if "?" in clean or "？" in clean:
+        return None
+    if "随机" in clean and any(k in clean for k in ("占格", "格数", "件")):
+        return None
+
+    # Guard against clipped OCR trailing comma like "平均单件价值为3，"
+    truncated_comma = clean.rstrip("。.").endswith((",", "，"))
 
     # 1. God-Tier Clue: Average value per occupied tile of all items
     if (
@@ -111,7 +177,7 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
         or ("avg" in low and "tile" in low)
     ):
         nums = _extract_numbers(clean)
-        if nums:
+        if nums and not truncated_comma and nums[-1] >= 100:
             return Clue(
                 clue_type=ClueType.AVG_VALUE_PER_TILE,
                 value=nums[-1],
@@ -119,6 +185,7 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
                 raw_text=clean,
                 source=source,
             )
+        return None
 
     # 2. Valuation range hint: e.g. "估值 280w-620w" or "2,800,000 ~ 6,200,000"
     m_range = re.search(
@@ -156,8 +223,8 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
     cat = _detect_category(clean)
     rar = _detect_rarity(clean)
 
-    # 3b. Max rarity in box: e.g. "本场藏品的最高品质为A级。" (exclude template question with '?' or '？')
-    if rar is not None and "最高品质" in clean and "?" not in clean and "？" not in clean:
+    # 3b. Max rarity in box: e.g. "本场藏品的最高品质为A级。" (exclude single-item tile clues)
+    if rar is not None and "最高品质" in clean and "占格" not in clean and "随机" not in clean:
         return Clue(
             clue_type=ClueType.MAX_RARITY,
             value=1.0,
@@ -165,9 +232,6 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
             raw_text=clean,
             source=source,
         )
-
-    # Guard against clipped OCR trailing comma like "平均单件价值为3，"
-    truncated_comma = clean.rstrip("。.").endswith((",", "，"))
 
     # 4. Category clues
     if cat is not None:
@@ -212,7 +276,9 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
         rest_nums = _extract_numbers(clean[m_ts.end():])
         if rest_nums:
             if any(k in clean for k in ("平均", "均价")):
-                return Clue(ClueType.TILE_SIZE_AVG_VALUE, value=rest_nums[-1], tile_size=ts, tolerance=0.03, raw_text=clean, source=source)
+                if not truncated_comma and rest_nums[-1] >= 100:
+                    return Clue(ClueType.TILE_SIZE_AVG_VALUE, value=rest_nums[-1], tile_size=ts, tolerance=0.03, raw_text=clean, source=source)
+                return None
             return Clue(ClueType.TILE_SIZE_COUNT, value=float(int(rest_nums[-1])), tile_size=ts, raw_text=clean, source=source)
 
     # 7. Total occupied tiles / Total items / Max / Min item value
@@ -220,12 +286,20 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
     if nums:
         val = nums[-1]
         if any(k in clean for k in ("总占格", "共占", "总格数", "占据格")) or "total tiles" in low:
-            return Clue(ClueType.TOTAL_TILES, value=float(int(val)), raw_text=clean, source=source)
+            if 10 <= val <= 120:
+                return Clue(ClueType.TOTAL_TILES, value=float(int(val)), raw_text=clean, source=source)
+            return None
         if any(k in clean for k in ("总数量", "藏品总数", "共有", "总件数")) or "total items" in low:
-            return Clue(ClueType.TOTAL_ITEMS, value=float(int(val)), raw_text=clean, source=source)
+            if 5 <= val <= 80:
+                return Clue(ClueType.TOTAL_ITEMS, value=float(int(val)), raw_text=clean, source=source)
+            return None
         if any(k in clean for k in ("最高价值", "最贵", "最大价值")) or "highest" in low or "max" in low:
-            return Clue(ClueType.MAX_ITEM_VALUE, value=val, raw_text=clean, source=source)
+            if not truncated_comma and val >= 300:
+                return Clue(ClueType.MAX_ITEM_VALUE, value=val, raw_text=clean, source=source)
+            return None
         if any(k in clean for k in ("最低价值", "最便宜", "最小价值")) or "lowest" in low or "min" in low:
-            return Clue(ClueType.MIN_ITEM_VALUE, value=val, raw_text=clean, source=source)
+            if not truncated_comma and val >= 100:
+                return Clue(ClueType.MIN_ITEM_VALUE, value=val, raw_text=clean, source=source)
+            return None
 
     return None

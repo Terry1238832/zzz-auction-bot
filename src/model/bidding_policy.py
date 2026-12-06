@@ -107,20 +107,41 @@ class BiddingPolicyEngine:
         samples = val.samples
         weights = val.weights
 
-        # Adjust required safety margin based on risk mode & uncertainty
-        margin_mult = {"conservative": 1.5, "balanced": 1.0, "aggressive": 0.55}.get(ctx.risk_mode, 1.0)
+        # Adjust required safety margin based on risk mode, uncertainty & Early-Auction Winner's Curse!
+        profile = ROOM_PROFILES.get(state.room, ROOM_PROFILES["富豪场"])
+        margin_mult = {"conservative": 1.65, "balanced": 1.0, "aggressive": 0.55}.get(ctx.risk_mode, 1.0)
         # Precision-adaptive margin:
         # When we hold the God-Tier clue or low uncertainty (<12%), V is tightly known ->
         # we can safely bid right up to ~95-97% of E[V] to capture profitable wins from uncertain opponents!
+        # Conversely, when uncertain (no God Clue, or Round 2 Early Auction!) we MUST shade for Winner's Curse
+        # so we don't overpay into blind boxes and instead harvest free 25% overbid refunds!
+        # Precision-adaptive margin with irreducible epistemic uncertainty floor!
+        # LIVE DISCOVERY (#123/#125): Without the God-Tier clue, Monte Carlo sampling std drops
+        # artificially to u~0.15 when 25+ items are revealed, pushing B* to 93% of E[V] even though
+        # real-world CV/model/private-opponent-clue epistemic error is still ~15-20%!
+        # Always enforce an effective uncertainty floor (u_eff >= 0.21) when god_clue_active is False!
+        u_eff = val.uncertainty_ratio if val.god_clue_active else max(val.uncertainty_ratio, 0.21)
         dyn_margin_pct = self.target_roi_margin * margin_mult
         if val.god_clue_active and val.uncertainty_ratio < 0.09:
             dyn_margin_pct *= 0.35
-        elif val.uncertainty_ratio < 0.14:
-            dyn_margin_pct *= 0.55
-        elif val.uncertainty_ratio > 0.30:
-            dyn_margin_pct *= 1.35
+        elif val.god_clue_active and val.uncertainty_ratio < 0.14:
+            dyn_margin_pct *= 0.65
+        elif u_eff > 0.28:
+            dyn_margin_pct *= 1.75
+        elif u_eff > 0.20:
+            dyn_margin_pct *= 1.40
 
-        required_margin = max(15_000.0, val.v_mean * dyn_margin_pct)
+        # Extra Winner's Curse shading ONLY on genuine Round 1-2 Early Auction without God Clue!
+        if ctx.is_final_auction and state.round_num <= 2 and not val.god_clue_active:
+            dyn_margin_pct *= 1.35
+            warnings.append("早期爆灯进入最终拍卖，盘面信息不足，已自动启用防赢家诅咒折价保护！")
+
+        # Extra caution if importance sampling had to anneal (low ESS) without God Clue!
+        if not val.god_clue_active and val.effective_sample_size < 100.0:
+            dyn_margin_pct *= 1.30
+
+        required_margin = max(profile.starting_bid * 0.15, val.v_mean * dyn_margin_pct)
+        p_pos_floor = 0.65 if ctx.risk_mode == "balanced" else (0.72 if ctx.risk_mode == "conservative" else 0.52)
 
         # Winner's Curse / Opponent Signal adjustment:
         # Check if multiple sharp opponents (Miyabi/Shunguang/Remielle) are aggressively contesting
@@ -135,24 +156,32 @@ class BiddingPolicyEngine:
         if gambler_opp_bids and max(gambler_opp_bids) > val.v_mean * 0.92:
             warnings.append("检测到激进对手(如卡芙卡/菲尼克斯)高价拉盘，警惕溢价陷阱，随时准备收手吃25%返还！")
 
-        # Binary search for B* satisfying: E[V - B] - 0.25*E[max(0, B - V)] >= required_margin
+        # Binary search for exact 1.25x indifference walk-away ceiling B* satisfying:
+        #   E[V - B] - 0.25 * E[max(0, B - V)] >= required_margin
+        # AND right-skewed jackpot protection P(V >= B) >= p_pos_floor (unless locked by God Clue).
+        # Using opp_winning_bid_if_fold=mid preserves Winner's Curse & opponent bidding-war option value!
         lo = 0.0
         hi = float(max(val.v_max, val.v_mean * 1.25))
         for _ in range(36):
             mid = 0.5 * (lo + hi)
-            _, _, delta, _ = self.compute_marginal_gain(mid, samples, weights, opp_winning_bid_if_fold=mid)
-            if delta >= required_margin:
+            _, _, delta, p_pos = self.compute_marginal_gain(mid, samples, weights, opp_winning_bid_if_fold=mid)
+            if delta >= required_margin and (val.god_clue_active or p_pos >= p_pos_floor):
                 lo = mid
             else:
                 hi = mid
         b_star = lo
 
-        # Extra CVaR downside protection in conservative/balanced modes:
-        # Don't let worst-10% loss exceed acceptable cap when uncertainty is high
+        # Extra CVaR & non-God-Clue Winner's Curse cap in conservative/balanced modes:
+        # Without God Clue, never pay > 85% of E[V] unless the game's own guaranteed UI lower bound
+        # (`ui_min_value`) proves a higher risk-free floor!
+        ui_safe_floor = float(state.ui_min_value or 0.0) * 0.96
         if ctx.risk_mode == "conservative":
-            b_star = min(b_star, val.quantiles["p25"] * 1.05)
-        elif ctx.risk_mode == "balanced" and val.uncertainty_ratio > 0.25:
-            b_star = min(b_star, val.quantiles["p35"] * 1.08)
+            b_star = min(b_star, max(ui_safe_floor, val.quantiles["p25"] * 1.04, val.v_mean * 0.78))
+        elif ctx.risk_mode == "balanced" and not val.god_clue_active:
+            if ctx.is_final_auction and state.round_num <= 2:
+                b_star = min(b_star, max(ui_safe_floor, min(val.quantiles["p35"] * 0.95, val.v_mean * 0.78)))
+            else:
+                b_star = min(b_star, max(ui_safe_floor, min(val.quantiles["p35"] * 1.00, val.v_mean * 0.85)))
 
         # Gentle Bayesian upward respect ONLY if 2+ high-info opponents bid above our sparse blind estimate
         # (never override a God-Tier clue!)
@@ -249,8 +278,8 @@ class BiddingPolicyEngine:
             next_min_bid, val.samples, val.weights, opp_winning_bid_if_fold=opp_bid_if_fold
         )
 
-        # Case 1: Already leading!
-        if ctx.am_i_highest_bidder:
+        # Case 1: Already leading! (Only meaningful once at least one non-zero bid exists)
+        if ctx.am_i_highest_bidder and ctx.current_highest_bid > 0:
             e_curr, _, _, p_curr = self.compute_marginal_gain(ctx.current_highest_bid, val.samples, val.weights, 0)
             return BidDecision(
                 action="HOLD",
@@ -310,9 +339,14 @@ class BiddingPolicyEngine:
                 warnings=warnings,
             )
 
-        # Case 5: 5-Bid Budget Management & Last-Second Snipe Strategy!
-        # Do NOT burn all 5 bids with 25 seconds still on the clock while opponents ping-pong!
-        if ctx.seconds_left > 8.5 and bids_left <= 2 and ctx.current_highest_bid > 0:
+        # Case 5: 5-Bid Budget Conservation & Anti-Early-Ping-Pong Patience!
+        # Live discovery: opponents routinely ping-pong 80k -> 220k in the first 18 seconds.
+        # Spending 3 of our 5 bids at 27s/19s/11s causes us to run out of bids at 260k on good 380k+ boxes!
+        # Whenever someone has already bid and >11.5s remains, conserve ALL 5 bids for the closing phase (<=11.5s)!
+        if ctx.current_highest_bid > 0 and (
+            ctx.seconds_left > 11.5
+            or (ctx.seconds_left > 7.5 and bids_left <= 2)
+        ):
             return BidDecision(
                 action="WAIT_SNIPE",
                 recommended_bid=next_min_bid,
@@ -321,20 +355,22 @@ class BiddingPolicyEngine:
                 expected_fold_refund=e_fold,
                 expected_marginal_gain=delta,
                 win_profit_prob=p_pos,
-                reason=f"仅剩 {bids_left} 次出价机会且倒计时还有 {ctx.seconds_left:.1f}s，先按兵不动，留到最后 4 秒压哨狙击！(上限 {b_star:,})",
+                reason=f"仅剩 {bids_left} 次出价机会且倒计时还有 {ctx.seconds_left:.1f}s，先按兵不动保存弹药，待终盘低价精准跟进！(上限 {b_star:,})",
                 warnings=warnings,
             )
 
-        # If nobody has bid yet and plenty of time (>12s), consider safe opening/bait bid or wait
+        # If nobody has bid yet and plenty of time (>12s), consider ultra-safe opening bait or wait
         if ctx.current_highest_bid <= 0 and ctx.seconds_left > 11.0:
-            # Safe risk-free bait bid if box is below average and aggressive opponents exist
             has_gambler = any(
                 BIDDER_PROFILES.get(o, BIDDER_PROFILES["通用"]).aggression_bias >= 1.15
                 for o in state.opponent_bidders
             )
-            safe_bait = int(min(b_star * 0.72, val.v_min * 0.78))
+            is_generic_live_lobby = bool(state.opponent_bidders) and all(o == "通用" for o in state.opponent_bidders)
+            # Keep opening bait strictly lowball (never jump straight to 200k-260k in 大众场 and self-inflate the auction!)
+            bait_hard_cap = min(start_bid + 2 * min_inc, int(profile.typical_value_mean * 0.48))
+            safe_bait = int(min(b_star * 0.55, val.quantiles["p10"] * 0.72, bait_hard_cap))
             safe_bait = max(start_bid, (safe_bait // max(1, min_inc)) * min_inc)
-            if has_gambler and safe_bait <= b_star * 0.75 and safe_bait >= start_bid and bids_left >= 4:
+            if (has_gambler or is_generic_live_lobby) and safe_bait <= b_star * 0.68 and safe_bait <= val.quantiles["p10"] * 0.85 and safe_bait <= bait_hard_cap and safe_bait >= start_bid and bids_left >= 4:
                 return BidDecision(
                     action="BAIT",
                     recommended_bid=safe_bait,
@@ -343,7 +379,7 @@ class BiddingPolicyEngine:
                     expected_fold_refund=0.0,
                     expected_marginal_gain=val.v_mean - safe_bait,
                     win_profit_prob=0.98,
-                    reason=f"安全钓鱼试探价 {safe_bait:,}（远低于保底线 {val.v_min:,.0f}，接了必赚、若引诱激进对手抬爆则白嫖25%分红）。",
+                    reason=f"安全钓鱼试探价 {safe_bait:,}（低于 P10 线 {val.quantiles['p10']:,.0f}，接了必赚、若引诱激进对手抬爆则白嫖25%分红）。",
                     warnings=warnings,
                 )
             return BidDecision(
@@ -354,21 +390,18 @@ class BiddingPolicyEngine:
                 expected_fold_refund=0.0,
                 expected_marginal_gain=e_win,
                 win_profit_prob=p_pos,
-                reason=f"后手出价策略：倒计时 {ctx.seconds_left:.1f}s，静观对手暴露出价意图，留待最后 5 秒精准出手。(上限 {b_star:,})",
+                reason=f"后手出价策略：倒计时 {ctx.seconds_left:.1f}s，静观对手暴露出价意图，留待后程精准跟进。(上限 {b_star:,})",
                 warnings=warnings,
             )
 
-        # Case 6: Optimal Bid Sizing!
-        # - If time > 5.5s and plenty of bids left: bid cleanly at next_min_bid (or small jump if far below B*)
-        # - If final snipe window (<= 5.5s, accounts for Cloud RTT) or final bid attempt (bids_left == 1):
-        #   Avoid tiny minimum-increment trap! Jump smartly to a strong profit-locking snipe bid
-        #   (still strictly <= B* and with solid expected profit!)
-        if ctx.seconds_left <= 5.5 or bids_left == 1:
-            # Snipe sizing: bid between next_min_bid and B*, leaning toward 85% of the gap to lock out min-raisers
-            gap = max(0, b_star - next_min_bid)
-            snipe_jump = int((gap * 0.45) // max(1, min_inc)) * min_inc
-            # Add a subtle odd-ending +1000/+9000 edge if min_inc allows? Stick strictly to legal increment multiples!
-            rec_bid = min(b_star, next_min_bid + snipe_jump)
+        # Case 6: Disciplined Minimum-Step Bidding!
+        # CRITICAL LIVE ZZZ 3.4 MECHANIC: Every bid in the final 5 seconds RESETS the timer back to 5s!
+        # Therefore jumping +40k/+80k above next_min_bid NEVER locks opponents out — it ONLY burns our own
+        # profit margin AND takes 1.2s of multi-clicks that trigger 「出价过低」 popups!
+        # Always bid exact next_min_bid (instant 0.26s 1-click 「最低出价」) unless on our VERY LAST
+        # bid with a locked God-Tier clue where a single +1 step prevents a cheap counter!
+        if bids_left == 1 and val.god_clue_active and ctx.seconds_left <= 3.5 and (next_min_bid + min_inc) <= b_star:
+            rec_bid = next_min_bid + min_inc
             e_w2, _, d2, p2 = self.compute_marginal_gain(rec_bid, val.samples, val.weights, opp_bid_if_fold)
             return BidDecision(
                 action="BID",
@@ -378,11 +411,10 @@ class BiddingPolicyEngine:
                 expected_fold_refund=e_fold,
                 expected_marginal_gain=d2,
                 win_profit_prob=p2,
-                reason=f"★ 末秒精准压哨出价 {rec_bid:,}！(预估净赚 {e_w2:+,.0f}，盈利概率 {p2:.0%}，绝对上限 {b_star:,})",
+                reason=f"★ 神级线索末次压哨加一档出价 {rec_bid:,}！(预估净赚 {e_w2:+,.0f}，上限 {b_star:,})",
                 warnings=warnings,
             )
 
-        # Standard disciplined mid-phase raise: minimal legal step to conserve margin & probe opponents
         rec_bid = next_min_bid
         return BidDecision(
             action="BID",
@@ -392,6 +424,6 @@ class BiddingPolicyEngine:
             expected_fold_refund=e_fold,
             expected_marginal_gain=delta,
             win_profit_prob=p_pos,
-            reason=f"理性跟进最低有效价 {rec_bid:,}（预估盈利 {e_win:+,.0f}，盈利概率 {p_pos:.0%}，上限 {b_star:,}，剩余 {bids_left-1} 次机会）。",
+            reason=f"一键最低有效价 {rec_bid:,}（预估盈利 {e_win:+,.0f}，盈利概率 {p_pos:.0%}，上限 {b_star:,}，剩余 {bids_left-1} 次机会）。",
             warnings=warnings,
         )

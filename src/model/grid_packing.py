@@ -95,15 +95,17 @@ class GridPackingSolver:
         right_most_col_exclusive: Optional[int] = None,
         explicit_total_tiles: Optional[int] = None,
         room_default_range: Tuple[int, int] = (94, 116),
+        board_fully_segmented: bool = False,
     ) -> Tuple[int, int, float]:
         """
         Estimate (T_min, T_max, T_hat) total occupied tiles on the 12x10 board.
 
         Because items pack tightly from top-to-bottom, left-to-right with zero gaps:
         - If all items are revealed as known_rects (and no hidden remainder), T is exact!
-        - If the user/CV observes the lowest/rightmost occupied bounding box (e.g. 10 cols x 11 rows),
-          we combine that geometric bounding box with the no-gap packing rule to produce a tight
-          [T_min, T_max] bound — critical for multiplying with the God-Tier 'avg value per tile' clue!
+        - If the board is only PARTIALLY revealed, `bottom_most_row_exclusive` is strictly
+          a LOWER BOUND on occupied tiles (unrevealed items may still sit below it!), NEVER
+          an upper bound! Only cap `t_max = rmax * cmax` when `board_fully_segmented=True`
+          or when the rows above `rmax` are mostly revealed (>=75%).
         """
         if explicit_total_tiles is not None and explicit_total_tiles > 0:
             t = min(self.total_capacity, int(explicit_total_tiles))
@@ -129,10 +131,14 @@ class GridPackingSolver:
         if bottom_most_row_exclusive is not None:
             rmax = min(self.rows, max(1, bottom_most_row_exclusive))
             cmax = min(self.cols, right_most_col_exclusive or self.cols)
-            # Zero-gap packing from top-to-bottom means all rows 0..(rmax-2) are 100% full,
-            # and row (rmax-1) is partially filled (at least 1 tile, at most cmax tiles)!
-            t_min = max(known_area + dashed_min, (rmax - 1) * cmax + 1)
-            t_max = min(self.total_capacity, rmax * cmax)
+            geom_min = (rmax - 1) * cmax + 1
+            if board_fully_segmented or (known_area >= int(0.75 * rmax * cmax)):
+                t_min = max(known_area + dashed_min, geom_min)
+                t_max = min(self.total_capacity, rmax * cmax)
+            else:
+                # Partially revealed board: never cap t_max below room_default_range[1]!
+                t_min = max(known_area + dashed_min, geom_min, room_default_range[0])
+                t_max = min(self.total_capacity, max(t_min, room_default_range[1]))
             t_hat = 0.5 * (t_min + t_max)
             return int(t_min), int(t_max), float(t_hat)
 

@@ -1,5 +1,5 @@
 from .catalog import CatalogDB, CatalogItem, ROOM_PROFILES, BIDDER_PROFILES
-from .clues import Clue, ClueType, parse_clue_text
+from .clues import Clue, ClueType, classify_clue_question, parse_clue_text
 from .grid_packing import GridPackingSolver, DashedSlot
 from .valuation import BoardItem, BoardState, ValuationEngine, ValuationResult
 from .clue_strategy import ClueCandidate, ClueDecision, ClueStrategyEngine
@@ -12,6 +12,7 @@ __all__ = [
     "BIDDER_PROFILES",
     "Clue",
     "ClueType",
+    "classify_clue_question",
     "parse_clue_text",
     "GridPackingSolver",
     "DashedSlot",

@@ -16,11 +16,17 @@ from __future__ import annotations
 import csv
 import ctypes
 import datetime
+import json
 import os
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from PIL import ImageTk
+
+from .lan_monitor import LANMonitorServer, render_qr_pil
 
 from ..automation import (
     AuctionBotController,
@@ -29,6 +35,7 @@ from ..automation import (
     CalibrationConfig,
     CalibrationWizard,
     GamePhase,
+    ROOM_DEFAULT_BID_CAPS,
     enable_dpi_awareness,
     is_admin,
 )
@@ -84,6 +91,7 @@ PHASE_LABELS = {
     GamePhase.PUBLIC_CLUE: "公共线索",
     GamePhase.RARE_CLUE_AUCTION: "线索拍卖",
     GamePhase.FINAL_AUCTION: "最终拍卖",
+    GamePhase.BID_ALERT_MODAL: "出价过低弹窗",
     GamePhase.SETTLEMENT: "本局结算",
     GamePhase.WAREHOUSE_MODAL: "仓库转化",
 }
@@ -272,7 +280,12 @@ class PhaseStepperCanvas(tk.Canvas):
         self.bind("<Configure>", lambda _e: self._draw())
 
     def set_state(self, phase: GamePhase, round_num: int, secs: float) -> None:
-        self._phase = GamePhase.SETTLEMENT if phase == GamePhase.WAREHOUSE_MODAL else phase
+        if phase == GamePhase.WAREHOUSE_MODAL:
+            self._phase = GamePhase.SETTLEMENT
+        elif phase == GamePhase.BID_ALERT_MODAL:
+            self._phase = GamePhase.FINAL_AUCTION
+        else:
+            self._phase = phase
         self._round = round_num
         self._secs = secs
         self._draw()
@@ -462,9 +475,12 @@ class EquityCurveCanvas(tk.Canvas):
         for i, (px, py) in enumerate(coords):
             if i == 0:
                 continue
+            is_last = (i == len(coords) - 1)
+            if (not is_last) and len(coords) > 45:
+                continue
             p = self._profits[i - 1]
-            dcol = PAL["lime"] if i == len(coords) - 1 else (PAL["green"] if p >= 0 else PAL["red"])
-            r = 4 if i == len(coords) - 1 else 3
+            dcol = PAL["lime"] if is_last else (PAL["green"] if p >= 0 else PAL["red"])
+            r = 4 if is_last else 3
             self.create_oval(px - r, py - r, px + r, py + r, fill=dcol, outline=PAL["bg"], width=1)
 
         # Latest cumulative tag
@@ -478,7 +494,7 @@ class EquityCurveCanvas(tk.Canvas):
 
 # -------------------- MAIN APPLICATION --------------------
 class AuctionHUDApp:
-    def __init__(self):
+    def __init__(self, auto_start: bool = False):
         enable_dpi_awareness()
         self.catalog = CatalogDB()
         self.calibration = CalibrationConfig.load()
@@ -497,6 +513,23 @@ class AuctionHUDApp:
         self.root.attributes("-topmost", False)
         _apply_win11_dark_titlebar(self.root)
 
+        self._auto_start = auto_start
+        self._exit_code = 0
+        self._restart_flag_path = os.path.join(os.path.dirname(self.controller.log_path), "restart.flag")
+        self._latest_snap: Optional[BotSnapshot] = None
+        self._recent_events: List[Dict[str, Any]] = []
+        self._lan_lock = threading.Lock()
+        self._qr_mini_photo: Optional[ImageTk.PhotoImage] = None
+        self._qr_modal_photo: Optional[ImageTk.PhotoImage] = None
+
+        frame_path = os.path.join(os.path.dirname(self.controller.log_path), "live_debug", "latest_frame.png")
+        self.lan_monitor = LANMonitorServer(
+            status_provider=self._build_lan_status,
+            frame_path=frame_path,
+            preferred_port=8765,
+        )
+        self._lan_ok = self.lan_monitor.start()
+
         self._last_results_ver = -1
         self._last_logged_action = ""
         self._active_tab = "live"
@@ -507,6 +540,9 @@ class AuctionHUDApp:
         self._build_shell()
         self._refresh_match_history_views()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.after(2000, self._poll_hot_reload)
+        if self._auto_start:
+            self.root.after(1200, self._auto_start_if_idle)
 
     def _setup_styles(self) -> None:
         style = ttk.Style()
@@ -626,6 +662,12 @@ class AuctionHUDApp:
             font=(FONT_UI, 8, "bold"),
             padx=10, pady=5,
         ).pack(side="right", pady=4)
+
+        PillButton(
+            right, "📱 手机扫码", command=self._open_qr_modal,
+            bg=PAL["cyan_bg"], hover_bg="#163850", fg=PAL["cyan"], border=PAL["cyan"],
+            width=96, height=30, radius=8, canvas_bg="#07090D", font=(FONT_UI, 8, "bold"),
+        ).pack(side="right", padx=(0, 8), pady=4)
 
         # Hairline Accent Divider
         tk.Frame(self.root, bg=PAL["border"], height=1).pack(fill="x")
@@ -793,11 +835,13 @@ class AuctionHUDApp:
 
         self.var_auto = tk.BooleanVar(value=True)
         self.var_requeue = tk.BooleanVar(value=True)
+        self.var_auto_room = tk.BooleanVar(value=True)
         self.var_cloud = tk.BooleanVar(value=True)
         self.var_topmost = tk.BooleanVar(value=False)
 
         ToggleRow(ctrl_card.body, "全自动键鼠操控 (F8/F9 切换)", self.var_auto, on_color=PAL["green"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(ctrl_card.body, "赛后自动续局匹配", self.var_requeue, on_color=PAL["green"], command=self._sync_cfg).pack(fill="x")
+        ToggleRow(ctrl_card.body, "自动换场 (≥320w新贵 / ≥900w富豪)", self.var_auto_room, on_color=PAL["lime"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(ctrl_card.body, "云·绝区零防吞点击模式", self.var_cloud, on_color=PAL["cyan"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(
             ctrl_card.body, "窗口置顶 (全自动时建议关)", self.var_topmost, on_color=PAL["amber"],
@@ -823,7 +867,7 @@ class AuctionHUDApp:
         tk.Label(g, text="目标场次", bg=PAL["surface"], fg=PAL["fg_sub"], font=(FONT_UI, 8)).grid(row=0, column=0, sticky="w", pady=3)
         c_rm = ttk.Combobox(g, textvariable=self.var_room, values=list(ROOM_PROFILES.keys()), state="readonly", style="Dark.TCombobox", width=10)
         c_rm.grid(row=0, column=1, sticky="ew", padx=(6, 10), pady=3)
-        c_rm.bind("<<ComboboxSelected>>", lambda _e: self._sync_cfg())
+        c_rm.bind("<<ComboboxSelected>>", lambda _e: self._on_room_changed())
 
         tk.Label(g, text="竞拍人", bg=PAL["surface"], fg=PAL["fg_sub"], font=(FONT_UI, 8)).grid(row=0, column=2, sticky="w", pady=3)
         c_bd = ttk.Combobox(g, textvariable=self.var_bidder, values=list(BIDDER_PROFILES.keys()), state="readonly", style="Dark.TCombobox", width=10)
@@ -852,11 +896,32 @@ class AuctionHUDApp:
         PillButton(win_row, "刷新", self._refresh_windows, width=56, height=26, radius=6, font=(FONT_UI, 8)).pack(side="right", padx=(6, 0))
         self.root.after(200, self._refresh_windows)
 
-        # --- RIGHT 3: Live Mini P&L Equity Curve ---
-        eq_card = self._card(right, title="累计收益曲线", subtitle="实时追踪盈亏走势", pad=10)
+        # --- RIGHT 3: Live Mini P&L Equity Curve + Embedded LAN QR Monitor ---
+        eq_card = self._card(right, title="累计收益 & 手机扫码看进度", subtitle="同Wi-Fi扫码直看", pad=10)
         eq_card.pack(fill="both", expand=True)
-        self.mini_equity = EquityCurveCanvas(eq_card.body, height=145, show_bars=False, bg=PAL["surface"])
-        self.mini_equity.pack(fill="both", expand=True)
+        bottom_split = tk.Frame(eq_card.body, bg=PAL["surface"])
+        bottom_split.pack(fill="both", expand=True)
+
+        self.mini_equity = EquityCurveCanvas(bottom_split, height=138, show_bars=False, bg=PAL["surface"])
+        self.mini_equity.pack(side="left", fill="both", expand=True, padx=(0, 8))
+
+        qr_box = tk.Frame(bottom_split, bg=PAL["surface_alt"], padx=7, pady=6, highlightthickness=1, highlightbackground=PAL["border"])
+        qr_box.pack(side="right", fill="y")
+        self.lbl_qr_mini = tk.Label(qr_box, bg="#FFFFFF", cursor="hand2", bd=0)
+        self.lbl_qr_mini.pack()
+        self.lbl_qr_mini.bind("<Button-1>", lambda _e: self._open_qr_modal())
+        self.var_lan_url = tk.StringVar(value=self.lan_monitor.url if self._lan_ok else "局域网服务未启动")
+        lbl_url = tk.Label(
+            qr_box, textvariable=self.var_lan_url,
+            bg=PAL["surface_alt"], fg=PAL["cyan"], font=(FONT_MONO, 7, "bold"), cursor="hand2",
+        )
+        lbl_url.pack(pady=(4, 0))
+        lbl_url.bind("<Button-1>", lambda _e: self._open_qr_modal())
+        tk.Label(
+            qr_box, text="点击放大 / 切网卡",
+            bg=PAL["surface_alt"], fg=PAL["fg_dim"], font=(FONT_UI, 7),
+        ).pack()
+        self._update_mini_qr()
 
     def _make_kpi_card(self, parent: tk.Frame, col: int, title: str, init_val: str, init_sub: str, accent: str) -> Tuple[tk.StringVar, tk.StringVar]:
         outer = tk.Frame(parent, bg=PAL["border"], padx=1, pady=1)
@@ -1041,12 +1106,19 @@ class AuctionHUDApp:
             self.var_target_win.set(auto_pick)
         self._sync_cfg()
 
+    def _on_room_changed(self) -> None:
+        rm = self.var_room.get()
+        if rm in ROOM_DEFAULT_BID_CAPS:
+            self.var_cap.set(str(ROOM_DEFAULT_BID_CAPS[rm]))
+        self._sync_cfg()
+
     def _sync_cfg(self) -> None:
         self.bot_cfg.room = self.var_room.get()
         self.bot_cfg.my_bidder = self.var_bidder.get()
         self.bot_cfg.risk_mode = self._risk_cn_to_en.get(self.var_risk.get(), "balanced")
         self.bot_cfg.auto_click_enabled = self.var_auto.get()
         self.bot_cfg.auto_requeue = self.var_requeue.get()
+        self.bot_cfg.auto_room_switch = self.var_auto_room.get()
         self.bot_cfg.cloud_mode = self.var_cloud.get()
         self.bot_cfg.preferred_hwnd = self._window_map.get(self.var_target_win.get(), None)
         try:
@@ -1097,6 +1169,212 @@ class AuctionHUDApp:
         self.txt_live_log.insert("end", f"[{ts_str}] ", "dim")
         self.txt_live_log.insert("end", msg + "\n", tag)
         self.txt_live_log.see("end")
+        with self._lan_lock:
+            self._recent_events.insert(0, {"ts": time.time(), "text": msg})
+            if len(self._recent_events) > 30:
+                self._recent_events = self._recent_events[:30]
+
+    def _update_mini_qr(self) -> None:
+        url = self.lan_monitor.url if self._lan_ok else "http://127.0.0.1:8765"
+        self.var_lan_url.set(url.replace("http://", ""))
+        try:
+            im = render_qr_pil(url, target_px=112, quiet_modules=3)
+            self._qr_mini_photo = ImageTk.PhotoImage(im)
+            self.lbl_qr_mini.configure(image=self._qr_mini_photo)
+        except Exception:
+            pass
+
+    def _open_qr_modal(self) -> None:
+        ips = self.lan_monitor.refresh_ips()
+        top = tk.Toplevel(self.root)
+        top.title("📱 手机局域网扫码监控")
+        top.configure(bg=PAL["bg"])
+        top.resizable(False, False)
+        top.transient(self.root)
+        try:
+            _apply_win11_dark_titlebar(top)
+        except Exception:
+            pass
+
+        body = tk.Frame(top, bg=PAL["surface"], padx=20, pady=18, highlightthickness=1, highlightbackground=PAL["border"])
+        body.pack(padx=14, pady=14)
+
+        tk.Label(body, text="PHAETHON · 局域网实时监控网页", bg=PAL["surface"], fg=PAL["lime"], font=(FONT_UI, 12, "bold")).pack()
+        tk.Label(body, text="手机连接同一 Wi-Fi，扫码即可随时看收益、阶段与实时画面（只读安全）", bg=PAL["surface"], fg=PAL["fg_sub"], font=(FONT_UI, 8)).pack(pady=(3, 12))
+
+        qr_lbl = tk.Label(body, bg="#FFFFFF", padx=6, pady=6)
+        qr_lbl.pack()
+
+        url_var = tk.StringVar(value=self.lan_monitor.url)
+        tk.Label(body, textvariable=url_var, bg=PAL["surface"], fg=PAL["cyan"], font=(FONT_MONO, 11, "bold")).pack(pady=(10, 6))
+
+        ip_row = tk.Frame(body, bg=PAL["surface"])
+        ip_row.pack(fill="x", pady=(2, 10))
+        tk.Label(ip_row, text="局域网网卡 IP：", bg=PAL["surface"], fg=PAL["fg_sub"], font=(FONT_UI, 8)).pack(side="left")
+        ip_var = tk.StringVar(value=self.lan_monitor.selected_ip)
+        cmb = ttk.Combobox(ip_row, textvariable=ip_var, values=ips, state="readonly", style="Dark.TCombobox", width=18)
+        cmb.pack(side="left", padx=(6, 0))
+
+        def redraw_modal_qr(_ev=None) -> None:
+            new_url = self.lan_monitor.set_ip(ip_var.get())
+            url_var.set(new_url)
+            self._update_mini_qr()
+            im = render_qr_pil(new_url, target_px=240, quiet_modules=4)
+            self._qr_modal_photo = ImageTk.PhotoImage(im)
+            qr_lbl.configure(image=self._qr_modal_photo)
+
+        cmb.bind("<<ComboboxSelected>>", redraw_modal_qr)
+        redraw_modal_qr()
+
+        btn_row = tk.Frame(body, bg=PAL["surface"])
+        btn_row.pack(fill="x")
+
+        def copy_url() -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url_var.get())
+            self._append_log(f"已复制局域网监控网址：{url_var.get()}", "info")
+
+        PillButton(btn_row, "📋 复制网址", copy_url, bg=PAL["cyan_bg"], hover_bg="#163850", fg=PAL["cyan"], border=PAL["cyan"], width=120, height=32, radius=8, font=(FONT_UI, 9, "bold")).pack(side="left", expand=True, padx=(0, 6))
+        PillButton(btn_row, "关闭", top.destroy, width=100, height=32, radius=8, font=(FONT_UI, 9)).pack(side="right", expand=True, padx=(6, 0))
+
+    def _build_lan_status(self) -> Dict[str, Any]:
+        with self._lan_lock:
+            snap = self._latest_snap
+            mem_events = list(self._recent_events[:15])
+
+        rows = self.controller.load_match_results()
+        total = len(rows)
+        profits = [int(r.get("my_net_profit") or 0) for r in rows]
+        balances = [r.get("balance_after") for r in rows]
+        won_cnt = sum(1 for r in rows if r.get("won"))
+        pos_cnt = sum(1 for p in profits if p > 0)
+        neg_cnt = sum(1 for p in profits if p < 0)
+        net_sum = sum(profits)
+        avg_p = int(round(net_sum / total)) if total else 0
+        best_p = max(profits) if profits else 0
+        worst_p = min(profits) if profits else 0
+        pos_rate = (pos_cnt / total * 100.0) if total else 0.0
+
+        all_matches = []
+        for idx, r in enumerate(reversed(rows)):
+            seq = total - idx
+            won = bool(r.get("won"))
+            prof = int(r.get("my_net_profit") or 0)
+            if won and prof >= 0:
+                outcome = "🏆 获拍盈利"
+            elif won and prof < 0:
+                outcome = "📉 获拍亏损"
+            elif (not won) and prof > 0:
+                outcome = "💰 弃标吃返还"
+            elif (not won) and prof < 0:
+                outcome = "➖ 弃标(线索费)"
+            else:
+                outcome = "➖ 弃标平局"
+            all_matches.append({
+                "seq": seq,
+                "ts": r.get("ts"),
+                "room": str(r.get("room", "大众场")),
+                "won": won,
+                "outcome": outcome,
+                "profit": prof,
+                "balance_after": r.get("balance_after"),
+                "model_v_mean": r.get("model_v_mean"),
+                "box_value": r.get("box_value"),
+                "winner_cost": r.get("winner_cost"),
+                "sunk_cost": int(r.get("sunk_cost") or 0),
+            })
+        recent_matches = all_matches[:20]
+
+        now = time.time()
+        up_s = int(max(0.0, now - self.controller._start_ts))
+        up_h, rem = divmod(up_s, 3600)
+        up_m, up_sec = divmod(rem, 60)
+        uptime_text = f"{up_h}h {up_m:02d}m" if up_h else f"{up_m}m {up_sec:02d}s"
+
+        room = self.bot_cfg.room
+        next_room, next_target = None, None
+        if room == "大众场":
+            next_room, next_target = "新贵场", self.bot_cfg.rising_upgrade_balance
+        elif room == "新贵场":
+            next_room, next_target = "富豪场", self.bot_cfg.high_upgrade_balance
+
+        phase = snap.phase if snap else GamePhase.UNKNOWN
+        in_round = phase in (
+            GamePhase.PERSONAL_CLUE,
+            GamePhase.PUBLIC_CLUE,
+            GamePhase.RARE_CLUE_AUCTION,
+            GamePhase.FINAL_AUCTION,
+        )
+        hero_title = f"当前阶段：{PHASE_LABELS.get(phase, phase.value)}"
+        hero_reason = (snap.action_executed or snap.status_message) if snap else "等待机器人启动..."
+        val_obj = None
+        if snap and snap.valuation:
+            v = snap.valuation
+            b_star = snap.bid_decision.max_optimal_bid if snap.bid_decision else int(v.v_mean * 0.88)
+            val_obj = {
+                "p10": round(v.quantiles["p10"]),
+                "v_mean": round(v.v_mean),
+                "p90": round(v.quantiles["p90"]),
+                "b_star": int(b_star),
+                "uncertainty": round(v.uncertainty_ratio, 3),
+                "god_clue": bool(v.god_clue_active),
+            }
+        if snap and snap.bid_decision:
+            bd = snap.bid_decision
+            lbl = ACTION_LABELS.get(bd.action, (bd.action, "", ""))[0]
+            hero_title = (
+                f"{lbl} · {bd.recommended_bid:,} (上限 {bd.max_optimal_bid:,})"
+                if bd.action in ("BID", "BAIT")
+                else f"{lbl} (上限 {bd.max_optimal_bid:,})"
+            )
+            hero_reason = bd.reason
+        elif snap and snap.clue_decision:
+            cd = snap.clue_decision
+            lbl = ACTION_LABELS.get(cd.action, (cd.action, "", ""))[0]
+            hero_title = f"线索决策：{lbl}"
+            hero_reason = cd.reason
+
+        return {
+            "running": bool(self.controller._running),
+            "auto_click": bool(self.bot_cfg.auto_click_enabled),
+            "auto_room_switch": bool(self.bot_cfg.auto_room_switch),
+            "room": room,
+            "bid_cap": int(self.bot_cfg.hard_max_bid_cap),
+            "window_title": snap.window_title if (snap and snap.window_found) else "未锁定",
+            "uptime_text": uptime_text,
+            "heartbeat_age_sec": round(now - snap.timestamp, 1) if snap else None,
+            "balance": snap.latest_balance if (snap and snap.latest_balance) else self.controller._latest_balance,
+            "next_upgrade_room": next_room,
+            "next_upgrade_target": next_target,
+            "phase": phase.value,
+            "phase_cn": PHASE_LABELS.get(phase, phase.value),
+            "in_round": in_round,
+            "round_num": snap.round_num if snap else 1,
+            "seconds_left": snap.seconds_left if snap else 0.0,
+            "my_bids_used": snap.my_bids_used if snap else 0,
+            "sunk_cost": snap.sunk_cost if snap else 0,
+            "curr_bid": snap.observation.current_highest_bid if (snap and snap.observation) else 0,
+            "hero_title": hero_title,
+            "hero_reason": hero_reason,
+            "valuation": val_obj,
+            "stats": {
+                "total": total,
+                "won_cnt": won_cnt,
+                "lost_cnt": total - won_cnt,
+                "pos_cnt": pos_cnt,
+                "neg_cnt": neg_cnt,
+                "net_sum": net_sum,
+                "avg_profit": avg_p,
+                "best_profit": best_p,
+                "worst_profit": worst_p,
+                "pos_rate": pos_rate,
+            },
+            "profits": profits,
+            "balances": balances,
+            "all_matches": all_matches,
+            "recent_matches": recent_matches,
+            "recent_events": mem_events,
+        }
 
     def _refresh_match_history_views(self) -> None:
         rows = self.controller.load_match_results()
@@ -1205,6 +1483,8 @@ class AuctionHUDApp:
         messagebox.showinfo("导出成功", f"已导出 {len(rows)} 局战绩至:\n{path}")
 
     def _on_bot_snapshot(self, snap: BotSnapshot) -> None:
+        with self._lan_lock:
+            self._latest_snap = snap
         self.root.after(0, lambda: self._render_snapshot(snap))
 
     def _render_snapshot(self, snap: BotSnapshot) -> None:
@@ -1214,6 +1494,11 @@ class AuctionHUDApp:
 
         if snap.latest_balance is not None:
             self.var_wallet.set(f"硬币 {snap.latest_balance:,}")
+
+        # Keep room & stop-loss cap UI synced when controller auto-switches room tiers!
+        if snap.active_room and snap.active_room != self.var_room.get():
+            self.var_room.set(snap.active_room)
+            self.var_cap.set(str(snap.active_bid_cap))
 
         if not snap.window_found:
             self.var_conn_pill.set("● 未检测到 云·绝区零 可见窗口")
@@ -1399,9 +1684,33 @@ class AuctionHUDApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _auto_start_if_idle(self) -> None:
+        if not self.controller._running:
+            self._append_log("⚡ 无人值守模式已自动启动实时托管 + 自动续局 + 自动换场！", "ok")
+            self._toggle_bot()
+
+    def _poll_hot_reload(self) -> None:
+        try:
+            if os.path.exists(self._restart_flag_path):
+                try:
+                    os.remove(self._restart_flag_path)
+                except OSError:
+                    pass
+                self._exit_code = 42
+                self.controller.stop()
+                self.lan_monitor.stop()
+                self.root.destroy()
+                return
+        except Exception:
+            pass
+        self.root.after(2000, self._poll_hot_reload)
+
     def _on_close(self) -> None:
+        self._exit_code = 0
         self.controller.stop()
+        self.lan_monitor.stop()
         self.root.destroy()
 
-    def run(self) -> None:
+    def run(self) -> int:
         self.root.mainloop()
+        return self._exit_code

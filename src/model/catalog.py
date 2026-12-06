@@ -78,6 +78,12 @@ class RoomProfile:
     typical_value_mean: float
     typical_value_std: float
     typical_filled_tiles: Tuple[int, int]  # (min_tiles, max_tiles)
+    # Soft price-tier cap for room item pool (None = unconstrained High Roller pool;
+    # in 大众场, high-room price outliers within EVERY rarity — including 16.8k C, 55k B,
+    # 156k-600k A, and 300k-1.8M S — are smoothly down-weighted via rarity_price_caps!)
+    item_price_soft_cap: Optional[float] = None
+    item_price_decay_scale: float = 100_000.0
+    rarity_price_caps: Optional[Dict[str, Tuple[float, float]]] = None
 
 
 ROOM_PROFILES: Dict[str, RoomProfile] = {
@@ -90,11 +96,23 @@ ROOM_PROFILES: Dict[str, RoomProfile] = {
         starting_bid=80_000,
         min_increment=20_000,
         early_bid_fees={2: 30_000, 3: 20_000, 4: 10_000},
-        # Calibrated from live ZZZ 3.4 大众场 ground truth (推荐本金 300,000; observed boxes 254k & 323k)
-        rarity_weights={"Z": 0.0002, "S": 0.0035, "A": 0.052, "B": 0.415, "C": 0.5293},
-        typical_value_mean=320_000.0,
-        typical_value_std=120_000.0,
-        typical_filled_tiles=(92, 112),
+        # Calibrated from 95 live server public clues + 9 exact wins (avg 273.8k):
+        # Ground-truth 大众场 per-box averages: C≈18.0 items (total 19.6k -> ~1.09k/item),
+        # B≈11.8 items (total 72.0k -> ~6.1k/item, incl. 17.75k-55k tactical B!),
+        # A≈4.3 items (~31k-35k/item), S≈0.28 items (75% boxes have max_rarity=A), Z≈0.
+        rarity_weights={"Z": 0.0001, "S": 0.0079, "A": 0.1240, "B": 0.3400, "C": 0.5280},
+        typical_value_mean=272_000.0,
+        typical_value_std=68_000.0,
+        typical_filled_tiles=(92, 110),
+        item_price_soft_cap=110_000.0,
+        item_price_decay_scale=75_000.0,
+        rarity_price_caps={
+            "C": (2_200.0, 8_500.0),
+            "B": (12_000.0, 32_000.0),
+            "A": (35_000.0, 26_000.0),
+            "S": (85_000.0, 45_000.0),
+            "Z": (250_000.0, 150_000.0),
+        },
     ),
     "新贵场": RoomProfile(
         name="新贵场",
@@ -102,13 +120,16 @@ ROOM_PROFILES: Dict[str, RoomProfile] = {
         grid_rows=10,
         grid_cols=12,
         entry_fee=50_000,
-        starting_bid=200_000,
-        min_increment=50_000,
-        early_bid_fees={2: 200_000, 3: 120_000, 4: 60_000},
-        rarity_weights={"Z": 0.035, "S": 0.165, "A": 0.34, "B": 0.28, "C": 0.18},
-        typical_value_mean=2_800_000.0,
-        typical_value_std=1_000_000.0,
+        starting_bid=500_000,
+        min_increment=250_000,
+        early_bid_fees={2: 150_000, 3: 100_000, 4: 50_000},
+        # Calibrated from live ZZZ 3.4 新贵场 ground truth (entry=50k, start=500k, step=250k, boxes ~1.5M-2.4M)
+        rarity_weights={"Z": 0.005, "S": 0.072, "A": 0.22, "B": 0.43, "C": 0.273},
+        typical_value_mean=1_850_000.0,
+        typical_value_std=520_000.0,
         typical_filled_tiles=(94, 114),
+        item_price_soft_cap=580_000.0,
+        item_price_decay_scale=400_000.0,
     ),
     "富豪场": RoomProfile(
         name="富豪场",
@@ -119,10 +140,13 @@ ROOM_PROFILES: Dict[str, RoomProfile] = {
         starting_bid=500_000,
         min_increment=100_000,
         early_bid_fees={2: 300_000, 3: 180_000, 4: 90_000},
-        rarity_weights={"Z": 0.095, "S": 0.275, "A": 0.32, "B": 0.20, "C": 0.11},
-        typical_value_mean=5_600_000.0,
-        typical_value_std=1_800_000.0,
+        # Aligned so 36-item expectation (~8.85M) and packed board mean (~8.54M) match
+        # typical_value_mean (8.6M) cleanly (entry_fee 200k = 2.3%, consistent with 新贵场 2.7%).
+        rarity_weights={"Z": 0.080, "S": 0.240, "A": 0.295, "B": 0.235, "C": 0.150},
+        typical_value_mean=8_600_000.0,
+        typical_value_std=2_400_000.0,
         typical_filled_tiles=(96, 116),
+        item_price_soft_cap=None,
     ),
 }
 
@@ -265,6 +289,31 @@ class CatalogDB:
         # Lazy icon embedding cache for CV template matching
         self._icon_matrix: Optional[np.ndarray] = None
         self._icon_ids: Optional[List[int]] = None
+        # Precompute per-room per-rarity price-decay denominators so item_weights runs in microseconds
+        self._room_rarity_denom: Dict[str, Dict[str, float]] = {}
+        for rname, prof in ROOM_PROFILES.items():
+            denoms: Dict[str, float] = {}
+            for r in RARITIES:
+                pool = self.by_rarity[r]
+                if not pool:
+                    denoms[r] = 1.0
+                    continue
+                denoms[r] = float(
+                    sum(self._price_tier_mult(prof, it) for it in pool)
+                ) or 1.0
+            self._room_rarity_denom[rname] = denoms
+
+    @staticmethod
+    def _price_tier_mult(profile: RoomProfile, it: CatalogItem) -> float:
+        if profile.rarity_price_caps and it.rarity in profile.rarity_price_caps:
+            cap, scale = profile.rarity_price_caps[it.rarity]
+            if it.price > cap:
+                return float(np.exp(-(it.price - cap) / max(1.0, scale)))
+            return 1.0
+        cap = profile.item_price_soft_cap
+        if cap is not None and it.price > cap:
+            return float(np.exp(-(it.price - cap) / max(1.0, profile.item_price_decay_scale)))
+        return 1.0
 
     def filter_items(
         self,
@@ -303,13 +352,19 @@ class CatalogDB:
         return res
 
     def item_weights(self, candidates: Sequence[CatalogItem], room_name: str = "富豪场") -> np.ndarray:
-        """Compute normalized prior probability over candidate items conditioned on room tier."""
+        """
+        Compute normalized prior probability over candidate items conditioned on room tier.
+        Preserves exact per-rarity marginal weights while smoothly down-weighting High-Roller-only
+        price outliers (e.g. 600k A-rank / 1.4M+ S-rank items) inside lower-tier rooms like 大众场!
+        """
         profile = ROOM_PROFILES.get(room_name, ROOM_PROFILES["富豪场"])
-        w = np.array([profile.rarity_weights.get(it.rarity, 0.1) for it in candidates], dtype=np.float64)
-        # Normalize per-rarity pool size so rarity_weights represents true rarity marginal probability
-        rarity_pool_counts = {r: max(1, len(self.by_rarity[r])) for r in RARITIES}
+        denoms = self._room_rarity_denom.get(profile.name)
+        w = np.empty(len(candidates), dtype=np.float64)
         for i, it in enumerate(candidates):
-            w[i] /= rarity_pool_counts[it.rarity]
+            rw = profile.rarity_weights.get(it.rarity, 0.1)
+            denom = denoms.get(it.rarity, max(1.0, float(len(self.by_rarity[it.rarity])))) if denoms else max(1.0, float(len(self.by_rarity[it.rarity])))
+            tier_mult = self._price_tier_mult(profile, it)
+            w[i] = (rw / denom) * tier_mult
         s = w.sum()
         if s <= 0:
             return np.ones(len(candidates), dtype=np.float64) / max(1, len(candidates))
