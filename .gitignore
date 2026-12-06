@@ -1,0 +1,25 @@
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Personal runtime logs, live screenshots (contain game UID), and local debug captures
+data/live_debug/
+data/extract_debug/
+data/preview/
+data/raw_catalog/
+data/screen_probe.png
+data/match_history.jsonl
+data/match_results.jsonl
+*.tmp
+*.tmp.*
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

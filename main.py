@@ -1,0 +1,62 @@
+"""
+Unified Entry Point for Zenless Zone Zero 3.4 Auction Tycoon Model & Auto-Pilot.
+Usage:
+  python main.py             # Launch Interactive HUD & Live Auto-Pilot GUI
+  python main.py --backtest  # Run 80-match 4-player benchmark across all 3 rooms
+  python main.py --check     # Check ZZZ window detection, DPI, admin & catalog DB
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ZZZ 3.4 Auction Tycoon Bayesian Model & Auto-Pilot")
+    parser.add_argument("--backtest", action="store_true", help="Run 4-player simulator benchmark across all rooms")
+    parser.add_argument("--matches", type=int, default=80, help="Number of matches per room for --backtest")
+    parser.add_argument("--check", action="store_true", help="Verify environment, catalog DB, and ZZZ window")
+    args = parser.parse_args()
+
+    if args.check:
+        from src.automation import Win32Driver, is_admin
+        from src.model import CatalogDB
+
+        db = CatalogDB()
+        drv = Win32Driver()
+        win = drv.find_zzz_window()
+        print("Catalog DB:", db.summary_stats())
+        print("Admin privilege:", is_admin())
+        print("ZZZ Window:", win if win else "Not detected in current desktop session")
+        return
+
+    if args.backtest:
+        from src.model import CatalogDB
+        from src.model.simulator import simulate_tournament
+
+        db = CatalogDB()
+        for room in ("大众场", "新贵场", "富豪场"):
+            print(f"\n================ BACKTEST: {room} ({args.matches} Matches) ================")
+            res = simulate_tournament(db, n_matches=args.matches, room=room, seed=2026)
+            for nm, s in res.items():
+                print(
+                    f"  {nm:<24s} | 场均净利: {s['avg_profit_per_match']:>+10,.0f} | "
+                    f"中标: {s['wins']:2d} ({s['win_rate']:4.0%}) | "
+                    f"中标胜率: {s['win_profit_accuracy']:4.0%} | 溢价翻车: {s['overbid_losses']:2d} | "
+                    f"场均返还: +{s['avg_refund_per_match']:>8,.0f} | 线索费: -{s['avg_clue_cost']:>7,.0f}"
+                )
+        return
+
+    from src.app.hud_app import AuctionHUDApp
+
+    app = AuctionHUDApp()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()
