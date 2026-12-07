@@ -562,11 +562,17 @@ class RelayHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"ok": False, "error": "invalid Content-Length"})
             return
-        if clen < 0 or clen > 262144:
+        max_len = 8 * 1024 * 1024 if parsed.path == "/api/control" else 262144
+        if clen < 0 or clen > max_len:
             self._send_json(400, {"ok": False, "error": "body too large"})
             return
         body = self.rfile.read(clen) if clen > 0 else b""
-        timeout = 12.0 if parsed.path == "/api/calc" else 5.0
+        if parsed.path == "/api/control" and len(body) > 65536:
+            timeout = 28.0
+        elif parsed.path == "/api/calc":
+            timeout = 12.0
+        else:
+            timeout = 5.0
         proxied = _proxy_upstream("POST", self.path, self.headers, body, timeout=timeout)
         if proxied is None:
             self._send_json(503, {"ok": False, "offline": True, "error": "Mac 主机当前离线，暂无法执行远程操作"})
@@ -580,7 +586,7 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
-            request.settimeout(15.0)
+            request.settimeout(30.0)
         except OSError:
             pass
         super().process_request_thread(request, client_address)

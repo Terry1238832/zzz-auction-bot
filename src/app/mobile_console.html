@@ -1349,8 +1349,17 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
           <div class="panel" style="display:flex;flex-direction:column;gap:10px">
             <div class="panel-hd">
               <div class="panel-title">收藏品红品图谱（仅第 1 页 · 共 87 格）</div>
-              <button id="btnRedRef" class="btn sm icon-only" aria-label="刷新图谱"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input id="redImportInp" type="file" accept="image/*" multiple hidden>
+                <button id="btnRedImport" class="btn sm primary" type="button">导入图鉴截图</button>
+                <button id="btnRedRef" class="btn sm icon-only" aria-label="刷新图谱"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+              </div>
             </div>
+            <div id="redDropZone" style="padding:10px 12px;border-radius:10px;border:1px dashed var(--line-2);background:var(--surf-2);font-size:12px;color:var(--ink-2);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;cursor:pointer">
+              <span>支持一次多选或拖入 1~12 张「研究站 → 💎 收藏品(第1页)」滚动截图，自动识别已收录 / 缺少红品（前端自动遮挡右下角 UID，不保存原图）</span>
+              <span class="tag c" style="flex-shrink:0">自动压缩对齐</span>
+            </div>
+            <div id="redImportRes" style="padding:10px 12px;border-radius:10px;background:rgba(34,197,94,.10);border:1px solid rgba(34,197,94,.38);font-size:12px" hidden></div>
             <div id="redStatsStrip" class="g4"></div>
             <div id="redAutoBox" style="padding:9px 11px;border-radius:10px;background:var(--surf-2);border:1px solid var(--line);font-size:12px"></div>
             <div class="chip-row" id="redFltChips">
@@ -3251,6 +3260,104 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
     renderRedCol();
   });
   $('btnRedRef').addEventListener('click', () => ensureRedCol(true));
+  function compressScreenshotToDataUrl(file, maxW = 1280, quality = 0.86) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('读取失败'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('图片解码失败'));
+        img.onload = () => {
+          const scale = img.width > maxW ? (maxW / img.width) : 1;
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const cv = document.createElement('canvas');
+          cv.width = w; cv.height = h;
+          const ctx = cv.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          // Mask bottom-right UID watermark before leaving browser
+          ctx.fillStyle = '#000';
+          ctx.fillRect(Math.floor(w * 0.85), Math.floor(h * 0.94), Math.ceil(w * 0.15), Math.ceil(h * 0.06));
+          resolve(cv.toDataURL('image/jpeg', quality));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  async function handleRedImportFiles(fileList) {
+    const files = Array.from(fileList || []).filter(f => f && f.type && f.type.startsWith('image/'));
+    if (!files.length) return toast('请选择 PNG / JPG / WEBP 图片文件', 'err');
+    if (files.length > 12) return toast('单次最多导入 12 张截图，请分批上传', 'err');
+    if (!canControl()) return toast('请在本地局域网或解锁 PIN 后导入图鉴截图', 'err');
+    const btn = $('btnRedImport');
+    const box = $('redImportRes');
+    const oldTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = `压缩 ${files.length} 张...`;
+    box.hidden = false;
+    box.style.background = 'rgba(56,189,248,.10)';
+    box.style.borderColor = 'rgba(56,189,248,.40)';
+    box.textContent = `正在压缩并识别 ${files.length} 张图鉴截图，请稍候...`;
+    try {
+      const encoded = [];
+      for (const f of files) {
+        encoded.push(await compressScreenshotToDataUrl(f, 1280, 0.86));
+      }
+      btn.textContent = '识别中...';
+      const r = await apiPost('/api/control', { action: 'import_red_screenshots', images: encoded });
+      const d = r.data || {};
+      if (!r.ok || !d.ok) {
+        box.style.background = 'rgba(244,63,94,.12)';
+        box.style.borderColor = 'rgba(244,63,94,.45)';
+        box.textContent = d.error || '导入失败，请确认截取的是第 1 页 💎 收藏品图鉴界面';
+        toast(d.error || '导入失败', 'err');
+        return;
+      }
+      if (d.red_collection) {
+        S.redCol = d.red_collection;
+        renderRedCol();
+        if (S.catalog) renderCatalog();
+      } else {
+        await ensureRedCol(true);
+      }
+      fetchSummary();
+      const newOwn = (d.newly_owned || []).map(x => esc(x.name || x.slot)).join('、');
+      const newMiss = (d.newly_missing || []).map(x => esc(x.name || x.slot)).join('、');
+      const unseen = (d.unseen_rows || []).length
+        ? `<div class="dim" style="margin-top:4px">未在本次截图中出现的行：第 ${esc(d.unseen_rows.join('、'))} 行（保持原状态，可随时补传）</div>`
+        : '<div class="pos" style="margin-top:4px">全部 11 行（87 格）已完整覆盖！</div>';
+      box.style.background = 'rgba(34,197,94,.10)';
+      box.style.borderColor = 'rgba(34,197,94,.42)';
+      box.innerHTML = `<div style="font-weight:700;color:var(--green)">✓ ${esc(d.message || '导入完成')}</div>`
+        + (newOwn ? `<div style="margin-top:4px"><strong>新增已收录：</strong>${newOwn}</div>` : '')
+        + (newMiss ? `<div style="margin-top:4px"><strong>改回未收录：</strong>${newMiss}</div>` : '')
+        + unseen;
+      toast('图鉴导入完成', 'ok');
+    } catch (e) {
+      box.style.background = 'rgba(244,63,94,.12)';
+      box.style.borderColor = 'rgba(244,63,94,.45)';
+      box.textContent = '导入出错：' + (e && e.message ? e.message : '网络异常');
+      toast('导入出错', 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
+      $('redImportInp').value = '';
+    }
+  }
+  $('btnRedImport').addEventListener('click', () => {
+    if (!canControl()) return toast('请在本地局域网或解锁 PIN 后导入图鉴截图', 'err');
+    $('redImportInp').click();
+  });
+  $('redDropZone').addEventListener('click', () => $('btnRedImport').click());
+  $('redDropZone').addEventListener('dragover', e => { e.preventDefault(); $('redDropZone').style.borderColor = 'var(--volt)'; });
+  $('redDropZone').addEventListener('dragleave', () => { $('redDropZone').style.borderColor = 'var(--line-2)'; });
+  $('redDropZone').addEventListener('drop', e => {
+    e.preventDefault();
+    $('redDropZone').style.borderColor = 'var(--line-2)';
+    handleRedImportFiles(e.dataTransfer && e.dataTransfer.files);
+  });
+  $('redImportInp').addEventListener('change', e => handleRedImportFiles(e.target.files));
   $('redGrid').addEventListener('click', async e => {
     const b = e.target.closest('[data-red-slot]'); if (!b) return;
     if (!canControl()) return toast('请在本地局域网或解锁 PIN 后手动修改收录状态', 'err');

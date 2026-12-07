@@ -915,12 +915,12 @@ class LANMonitorServer:
                 data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                 self._send(code, "application/json; charset=utf-8", data, cache=cache, extra_headers=extra_headers)
 
-            def _read_json_body(self) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+            def _read_json_body(self, max_bytes: int = 262144) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
                 try:
                     clen = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     return None, "invalid Content-Length"
-                if clen <= 0 or clen > 262144:
+                if clen <= 0 or clen > max_bytes:
                     return None, "body empty or too large"
                 raw = self.rfile.read(clen)
                 try:
@@ -1221,7 +1221,8 @@ class LANMonitorServer:
                     )
                     return
 
-                body, err = self._read_json_body()
+                max_len = 8 * 1024 * 1024 if path == "/api/control" else 262144
+                body, err = self._read_json_body(max_bytes=max_len)
                 if err is not None or body is None:
                     self._send_json(400, {"ok": False, "error": err or "bad request"})
                     return
@@ -1287,7 +1288,7 @@ class LANMonitorServer:
 
             def process_request_thread(self, request: Any, client_address: Any) -> None:
                 try:
-                    request.settimeout(15.0)
+                    request.settimeout(30.0)
                 except OSError:
                     pass
                 super().process_request_thread(request, client_address)

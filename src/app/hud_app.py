@@ -13,9 +13,11 @@ Modern ZZZ New Eridu dark-industrial tactical dashboard:
 """
 from __future__ import annotations
 
+import base64
 import csv
 import ctypes
 import datetime
+import io
 import json
 import os
 import sys
@@ -25,7 +27,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from .lan_monitor import LANMonitorServer, render_qr_pil
 
@@ -930,6 +932,14 @@ class AuctionHUDApp:
         b2.grid(row=0, column=1, sticky="ew", padx=2)
         b3.grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
+        self.btn_import_red = PillButton(
+            ctrl_card.body, "💎 导入红品图鉴截图 (自动识别已收录/缺少)",
+            self._import_red_screenshots_dialog,
+            bg=PAL["cyan_bg"], hover_bg="#163850", fg=PAL["cyan"], border=PAL["cyan"],
+            height=29, radius=8, font=(FONT_UI, 8, "bold"),
+        )
+        self.btn_import_red.pack(fill="x", pady=(0, 7))
+
         self.var_auto = tk.BooleanVar(value=True)
         self.var_requeue = tk.BooleanVar(value=True)
         self.var_auto_room = tk.BooleanVar(value=True)
@@ -1165,6 +1175,7 @@ class AuctionHUDApp:
         ttk.Combobox(bar, textvariable=self.f_shp, values=["全部"] + [f"{w}x{h}" for w, h in VALID_SHAPES], width=6, state="readonly", style="Dark.TCombobox").pack(side="left", padx=5)
 
         PillButton(bar, "筛选图鉴", self._refresh_catalog_table, bg=PAL["cyan_bg"], hover_bg="#163850", fg=PAL["cyan"], border=PAL["cyan"], width=92, height=30, radius=8, font=(FONT_UI, 9, "bold")).pack(side="left", padx=10)
+        PillButton(bar, "💎 导入图鉴截图", self._import_red_screenshots_dialog, bg=PAL["green_bg"], hover_bg="#143D2B", fg=PAL["green"], border=PAL["green"], width=136, height=30, radius=8, font=(FONT_UI, 9, "bold")).pack(side="left", padx=(0, 6))
         PillButton(bar, "🧪 运行40局策略回测", self._run_backtest_async, bg=PAL["amber_bg"], hover_bg="#423012", fg=PAL["amber"], border=PAL["amber"], width=155, height=30, radius=8, font=(FONT_UI, 9, "bold")).pack(side="right")
 
         self.var_cat_summary = tk.StringVar(value="")
@@ -1172,11 +1183,12 @@ class AuctionHUDApp:
 
         tbl_card = self._card(root, pad=8)
         tbl_card.pack(fill="both", expand=True)
-        cols = ("id", "cat", "rar", "shape", "tiles", "price", "vpt")
+        cols = ("id", "cat", "rar", "shape", "tiles", "price", "vpt", "owned")
         self.tree = ttk.Treeview(tbl_card.body, columns=cols, show="headings", style="Dark.Treeview")
         for cid, cname, cw in [
-            ("id", "编号", 65), ("cat", "品类", 120), ("rar", "品质", 65),
-            ("shape", "占格", 80), ("tiles", "格数", 65), ("price", "藏品价值", 145), ("vpt", "单格价值", 135),
+            ("id", "编号", 60), ("cat", "品类", 110), ("rar", "品质", 58),
+            ("shape", "占格", 70), ("tiles", "格数", 58), ("price", "藏品价值", 132),
+            ("vpt", "单格价值", 120), ("owned", "💎收藏状态", 98),
         ]:
             self.tree.heading(cid, text=cname)
             self.tree.column(cid, width=cw, anchor="center")
@@ -1321,6 +1333,69 @@ class AuctionHUDApp:
     def _reset_live_match(self) -> None:
         self.controller.reset_match()
         self._append_log("已重置本局累计线索、出价次数与投入统计。", "info")
+
+    def _import_red_screenshots_dialog(self) -> None:
+        """Select 1..N in-game Tab-1 💎 collection screenshots and auto-detect owned/missing red items."""
+        paths = filedialog.askopenfilenames(
+            parent=self.root,
+            title="选择「研究站 · 💎 收藏品（第1页）」红品图鉴截图（可多选，支持滚动拼接）",
+            filetypes=[
+                ("图片文件", "*.png *.jpg *.jpeg *.webp *.bmp"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if not paths:
+            return
+        self._append_log(f"💎 正在识别 {len(paths)} 张红品图鉴截图，请稍候...", "info")
+
+        def worker() -> None:
+            imgs: List[Image.Image] = []
+            bad_files: List[str] = []
+            for p in paths[:16]:
+                try:
+                    with Image.open(p) as im:
+                        imgs.append(im.convert("RGB"))
+                except Exception:
+                    bad_files.append(os.path.basename(p))
+            if not imgs:
+                self.root.after(0, lambda: messagebox.showerror("导入失败", "所选文件无法作为图片打开。"))
+                return
+            res = self.controller.red_collection.import_from_screenshots(imgs, save_new_crops=True)
+
+            def finish() -> None:
+                if not res.get("ok"):
+                    err = str(res.get("error") or "识别失败")
+                    self._append_log(f"⚠ 图鉴截图导入失败：{err}", "warn")
+                    messagebox.showwarning("未识别到红品图鉴", err)
+                    return
+                summ = res.get("summary") or {}
+                msg = str(res.get("message") or "导入完成")
+                self._append_log(f"💎 图鉴导入成功：{msg}", "ok")
+                self._push_lan_event(f"[桌面端] 导入图鉴截图 → 已收录 {summ.get('owned', 0)}/{summ.get('total', 87)}", "ok")
+                self._refresh_catalog_table()
+                lines = [
+                    msg,
+                    "",
+                    f"当前总进度：已收录 {summ.get('owned', 0)} / {summ.get('total', 87)} 件  |  还差 {summ.get('missing', 0)} 件",
+                    f"已识别行：第 {', '.join(str(x) for x in res.get('matched_rows', []))} 行",
+                ]
+                unseen = res.get("unseen_rows") or []
+                if unseen:
+                    lines.append(f"未覆盖行：第 {', '.join(str(x) for x in unseen)} 行（保持原状态，可继续补传）")
+                new_own = res.get("newly_owned") or []
+                new_miss = res.get("newly_missing") or []
+                if new_own:
+                    lines.append("")
+                    lines.append("新增已收录：" + "、".join(x.get("name") or x.get("slot", "") for x in new_own[:20]))
+                if new_miss:
+                    lines.append("改回未收录：" + "、".join(x.get("name") or x.get("slot", "") for x in new_miss[:20]))
+                if bad_files:
+                    lines.append(f"\n跳过无法读取的文件：{', '.join(bad_files)}")
+                messagebox.showinfo("红品图鉴导入完成", "\n".join(lines))
+
+            self.root.after(0, finish)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _open_calibration(self) -> None:
         self._sync_cfg()
@@ -2398,6 +2473,36 @@ class AuctionHUDApp:
                 return {"ok": True, "message": f"已标记 {slot} 为「{lbl}」", "summary": res.get("summary")}
             return {"ok": False, "error": res.get("error", "更新失败")}
 
+        if action == "import_red_screenshots":
+            raw_imgs = payload.get("images")
+            if not isinstance(raw_imgs, list) or not raw_imgs:
+                return {"ok": False, "error": "请至少上传 1 张图鉴截图"}
+            if len(raw_imgs) > 12:
+                return {"ok": False, "error": "单次最多上传 12 张截图，请分批导入"}
+            pil_imgs: List[Image.Image] = []
+            for item in raw_imgs:
+                if not isinstance(item, str) or not item.strip():
+                    continue
+                b64 = item.split(",", 1)[1] if "," in item[:80] else item
+                try:
+                    raw_bytes = base64.b64decode(b64, validate=False)
+                    if len(raw_bytes) > 6 * 1024 * 1024:
+                        continue
+                    with Image.open(io.BytesIO(raw_bytes)) as im:
+                        pil_imgs.append(im.convert("RGB"))
+                except Exception:
+                    continue
+            if not pil_imgs:
+                return {"ok": False, "error": "无法解析上传的图片，请上传 PNG / JPG / WEBP 截图"}
+            res = self.controller.red_collection.import_from_screenshots(pil_imgs, save_new_crops=True)
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error", "未能识别到图鉴红品行"), "per_image": res.get("per_image")}
+            summ = res.get("summary") or {}
+            ui_log(f"导入 {len(pil_imgs)} 张红品图鉴截图 → 已收录 {summ.get('owned', 0)}/{summ.get('total', 87)}", "ok")
+            self.root.after(0, self._refresh_catalog_table)
+            res["red_collection"] = self.controller.red_collection.export_for_ui(self._item_by_id)
+            return res
+
         if action == "set_config":
             cfg = self.bot_cfg
             changed: List[str] = []
@@ -2953,13 +3058,23 @@ class AuctionHUDApp:
         rar = None if self.f_rar.get() == "全部" else [self.f_rar.get()]
         shp = None if self.f_shp.get() == "全部" else [self.f_shp.get()]
         items = self.catalog.filter_items(categories=cat, rarities=rar, shapes=shp)
+        rc_summ = self.controller.red_collection.summary()
+        vcat = (self.controller.red_collection.data or {}).get("verified_catalog_tab1") or {}
+        rc_txt = f"  |  💎第1页红品: {rc_summ['owned']}/{rc_summ['total']} (缺{rc_summ['missing']})" if rc_summ.get("total") else ""
         if items:
             ps = [x.price for x in items]
-            self.var_cat_summary.set(f"命中 {len(items)} 件藏品  |  最低: {min(ps):,}  |  平均: {int(sum(ps)/len(ps)):,}  |  最高: {max(ps):,}")
+            self.var_cat_summary.set(f"命中 {len(items)} 件藏品  |  最低: {min(ps):,}  |  平均: {int(sum(ps)/len(ps)):,}  |  最高: {max(ps):,}{rc_txt}")
         else:
-            self.var_cat_summary.set("该组合在全图鉴中不存在（0件）！可直接排除不可能假设。")
+            self.var_cat_summary.set(f"该组合在全图鉴中不存在（0件）！可直接排除不可能假设。{rc_txt}")
         for it in items:
-            self.tree.insert("", "end", values=(it.id, it.category, it.rarity, it.shape, it.tiles, f"{it.price:,}", f"{it.value_per_tile:,.0f}"))
+            info = vcat.get(str(it.id)) if it.rarity == "Z" else None
+            if info is not None:
+                st_txt = "✓ 已收录" if info.get("owned") else "✗ 缺"
+            elif it.rarity == "Z":
+                st_txt = "非第1页"
+            else:
+                st_txt = "—"
+            self.tree.insert("", "end", values=(it.id, it.category, it.rarity, it.shape, it.tiles, f"{it.price:,}", f"{it.value_per_tile:,.0f}", st_txt))
 
     def _run_backtest_async(self) -> None:
         self.var_cat_summary.set("正在运行 40 局四人完整拍卖回测，请稍候 3 秒...")

@@ -26,6 +26,206 @@ _TPL_MASK[:9, :9] = 0
 _TPL_MASK[:12, 23:] = 0
 _TPL_MASK[25:, 25:] = 0
 
+_EDGE_MASK = np.ones((36, 36), dtype=np.uint8)
+_EDGE_MASK[:11, :11] = 0  # ignore top-left diamond badge inside 48x48 Sobel map
+
+
+def _tile_edge_feat(rgb: np.ndarray) -> np.ndarray:
+    """Color-invariant 48x48 Sobel gradient magnitude map for matching owned vs missing tiles."""
+    g = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), (48, 48), interpolation=cv2.INTER_AREA).astype(np.float32)
+    gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.sqrt(gx * gx + gy * gy)
+    p95 = float(np.percentile(mag[6:42, 6:42], 95))
+    return np.clip(mag / p95, 0.0, 1.5) if p95 > 1e-3 else mag
+
+
+def _edge_ncc(q48_mag: np.ndarray, t48_mag: np.ndarray) -> float:
+    return float(cv2.matchTemplate(q48_mag, t48_mag[6:42, 6:42], cv2.TM_CCOEFF_NORMED, mask=_EDGE_MASK).max())
+
+
+def _is_red_owned_tile(crop_rgb: np.ndarray) -> bool:
+    """Check whether a Tab-1 collection slot tile has a vivid red (owned Z-tier) card backdrop."""
+    th, tw = crop_rgb.shape[:2]
+    if th < 12 or tw < 12:
+        return False
+    inn = crop_rgb[int(th * 0.10) : int(th * 0.90), int(tw * 0.10) : int(tw * 0.90)].astype(np.float32)
+    if inn.size == 0:
+        return False
+    r, g, b = inn[:, :, 0], inn[:, :, 1], inn[:, :, 2]
+    red_ratio = float(((r > 130.0) & (r - g > 50.0) & (r - b > 50.0)).mean())
+    return red_ratio >= 0.14
+
+
+def _fit_row_gutter_phase(row_prof: np.ndarray, ph: int, py_try: float, gut_half: int) -> Tuple[float, float]:
+    best_c, best_p = 1e18, 0.0
+    if py_try < 18.0:
+        return best_c, best_p
+    for phase in np.arange(0.0, py_try, 0.5):
+        ys = np.arange(phase, ph, py_try)
+        inner_ys = [y for y in ys if 5.0 <= y <= ph - 5.0]
+        if len(inner_ys) < 3:
+            continue
+        vals = [
+            float(row_prof[max(0, int(round(y)) - gut_half) : min(ph, int(round(y)) + gut_half + 1)].mean())
+            for y in inner_ys
+        ]
+        c = float(np.max(vals) * 0.4 + np.mean(vals) * 0.6)
+        if c < best_c:
+            best_c, best_p = c, float(phase)
+    return best_c, best_p
+
+
+def _extract_8col_rows_from_region(
+    rgb_orig: np.ndarray,
+    work_gray: np.ndarray,
+    work_sat: np.ndarray,
+    rx0: int,
+    ry0: int,
+    rx1: int,
+    ry1: int,
+    inv_scale: float,
+) -> List[List[np.ndarray]]:
+    H0, W0 = rgb_orig.shape[:2]
+    sub_g = work_gray[ry0:ry1, rx0:rx1]
+    sub_s = work_sat[ry0:ry1, rx0:rx1]
+    sh, sw = sub_g.shape
+    if sh < 60 or sw < 160:
+        return []
+
+    # Trim outer solid bezel frame bars (continuous across 75%+ width/height)
+    row_p25 = np.percentile(sub_g[:, int(sw * 0.10) : int(sw * 0.90)], 25, axis=1)
+    top_bars = np.where(row_p25[: int(sh * 0.18)] > 50.0)[0]
+    py0 = int(top_bars[-1]) + 1 if len(top_bars) > 0 else 0
+    bot_bars = np.where(row_p25[int(sh * 0.80) :] > 50.0)[0]
+    py1 = int(sh * 0.80) + int(bot_bars[0]) if len(bot_bars) > 0 else sh
+
+    col_band_y0 = min(sh - 2, py0 + 6)
+    col_band_y1 = max(col_band_y0 + 8, min(sh, py1 - 6))
+    col_p25 = np.percentile(sub_g[col_band_y0:col_band_y1, :], 25, axis=0)
+    l_bars = np.where(col_p25[: int(sw * 0.10)] > 45.0)[0]
+    px0 = int(l_bars[-1]) + 1 if len(l_bars) > 0 else 0
+    r_bars = np.where(col_p25[int(sw * 0.92) :] > 35.0)[0]
+    px1 = int(sw * 0.92) + int(r_bars[0]) if len(r_bars) > 0 else sw
+
+    sig = np.maximum(sub_g[py0:py1, px0:px1], sub_s[py0:py1, px0:px1])
+    ph, pw = sig.shape
+    if ph < 60 or pw < 160:
+        return []
+
+    col_hi = np.percentile(sig, 88, axis=0)
+    in_c = col_hi > 24.0
+    sx: List[Tuple[int, int]] = []
+    flag = False
+    st = 0
+    for x in range(pw):
+        if in_c[x] and not flag:
+            st = x
+            flag = True
+        elif not in_c[x] and flag:
+            if x - st >= pw * 0.065:
+                sx.append((st, x))
+            flag = False
+    if flag and pw - st >= pw * 0.065:
+        sx.append((st, pw))
+
+    if len(sx) >= 8:
+        sx = sx[:8]
+    elif len(sx) >= 2 and (sx[-1][1] - sx[0][0]) > pw * 0.78:
+        xl, xr = sx[0][0], sx[-1][1]
+        pitch = (xr - xl) / 7.88
+        cw_e = pitch * 0.88
+        sx = [(int(round(xl + c * pitch)), int(round(xl + c * pitch + cw_e))) for c in range(8)]
+    if len(sx) != 8:
+        return []
+
+    centers_x = [0.5 * (a + b) for a, b in sx]
+    pitch_x = float(np.median(np.diff(centers_x)))
+    if pitch_x < 18.0:
+        return []
+    cw = max(pitch_x * 0.84, min(pitch_x * 0.93, float(np.median([b - a for a, b in sx]))))
+    sx = [(max(0, int(round(cx - cw * 0.5))), min(pw, int(round(cx + cw * 0.5)))) for cx in centers_x]
+
+    row_prof = np.percentile(sig[:, sx[0][0] : sx[-1][1]], 88, axis=1)
+    gut_half = max(1, int(round((pitch_x - cw) * 0.35)))
+    sq_cost, best_phase = _fit_row_gutter_phase(row_prof, ph, pitch_x, gut_half)
+    best_cost = sq_cost
+    best_py = pitch_x
+    # Only search non-square aspect ratios if native square gutter fit clearly failed (stretched capture)
+    if sq_cost > 34.0:
+        for ratio in np.linspace(0.84, 1.16, 33):
+            py_try = pitch_x * float(ratio)
+            c_try, p_try = _fit_row_gutter_phase(row_prof, ph, py_try, max(1, int(round(py_try * 0.035))))
+            pen = c_try + abs(ratio - 1.0) * 18.0
+            if pen < best_cost:
+                best_cost, best_phase, best_py = pen, p_try, py_try
+
+    ch = best_py * (cw / pitch_x)
+    ox, oy = rx0 + px0, ry0 + py0
+    clip_tol = max(4.0, ch * 0.11)
+    rows_out: List[List[np.ndarray]] = []
+    k = -1
+    while True:
+        cy = best_phase + (k + 0.5) * best_py
+        ya, yb = cy - ch * 0.5, cy + ch * 0.5
+        k += 1
+        if yb <= 0:
+            continue
+        if ya >= ph:
+            break
+        if ya >= -clip_tol and yb <= ph + clip_tol:
+            ya_c = max(0, int(round(ya)))
+            yb_c = min(ph, int(round(yb)))
+            if yb_c - ya_c >= ch * 0.82:
+                y0_o = max(0, int(round((oy + ya_c) * inv_scale)))
+                y1_o = min(H0, int(round((oy + yb_c) * inv_scale)))
+                tiles = [
+                    rgb_orig[
+                        y0_o:y1_o,
+                        max(0, int(round((ox + xa) * inv_scale))) : min(W0, int(round((ox + xb) * inv_scale))),
+                    ]
+                    for xa, xb in sx
+                ]
+                if all(t.size > 0 and t.shape[0] >= 12 and t.shape[1] >= 12 for t in tiles):
+                    rows_out.append(tiles)
+    return rows_out
+
+
+def extract_collection_card_rows(img: Image.Image, tight_crop: bool = False) -> List[List[np.ndarray]]:
+    """Extract all complete 8-column card rows from a ZZZ Research Station Tab-1 screenshot."""
+    rgb_orig = np.array(img.convert("RGB"))
+    H0, W0 = rgb_orig.shape[:2]
+    if H0 < 120 or W0 < 240:
+        return []
+    scale = (1280.0 / W0) if W0 > 1360 else 1.0
+    work = (
+        cv2.resize(rgb_orig, (int(round(W0 * scale)), int(round(H0 * scale))), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else rgb_orig
+    )
+    H, W = work.shape[:2]
+    gray = cv2.cvtColor(work, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    sat = (work.max(axis=2) - work.min(axis=2)).astype(np.float32)
+
+    # Strip optional macOS/Windows bright window titlebar at top
+    y_top_win = 0
+    for y in range(min(int(H * 0.12), 140)):
+        if float(gray[y].mean()) > 170.0 and float(sat[y].mean()) < 22.0:
+            y_top_win = y + 1
+        elif y > y_top_win + 6:
+            break
+    vh = H - y_top_win
+    inv_scale = 1.0 / scale
+
+    if tight_crop:
+        return _extract_8col_rows_from_region(rgb_orig, gray, sat, 0, y_top_win, W, H, inv_scale)
+    return _extract_8col_rows_from_region(
+        rgb_orig, gray, sat,
+        int(W * 0.045), int(y_top_win + vh * 0.195),
+        int(W * 0.720), int(y_top_win + vh * 0.775),
+        inv_scale,
+    )
+
 
 def _to48(rgb: np.ndarray) -> np.ndarray:
     return cv2.resize(rgb, (48, 48), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -308,6 +508,186 @@ class RedCollectionDB:
         self._persist()
         self.reload()
         return {"ok": True, "slot": slot, "owned": bool(owned), "summary": self.summary()}
+
+    def import_from_screenshots(
+        self,
+        images: List[Image.Image],
+        save_new_crops: bool = True,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Scan 1..N screenshots of the in-game 「研究站 · 💎 收藏品（第 1 页）」 gallery,
+        align each complete 8-column row against canonical rows r00..r10 using color-invariant
+        Sobel edge-gradient NCC, detect owned (vivid red backdrop) vs missing (grayscale) for
+        every visible slot, and update `data/red_collection.json` + reference thumbnails.
+        """
+        if not self.data or not (self.data.get("slots") or []):
+            return {"ok": False, "error": "红品图谱基准库未加载，无法对齐截图"}
+        if not images:
+            return {"ok": False, "error": "请至少选择 1 张图鉴截图"}
+
+        # Build canonical edge-gradient row templates (r00..r10)
+        ref_rows: Dict[int, Dict[int, np.ndarray]] = {}
+        slot_meta: Dict[str, Dict[str, Any]] = {}
+        for s in self.data.get("slots") or []:
+            sl = str(s.get("slot") or "")
+            fp = os.path.join(self.ref_dir, str(s.get("file") or ""))
+            if not sl or not os.path.isfile(fp):
+                continue
+            try:
+                arr = np.array(Image.open(fp).convert("RGB"))
+                ref_rows.setdefault(int(s["row"]), {})[int(s["col"])] = _tile_edge_feat(arr)
+                slot_meta[sl] = s
+            except Exception:
+                continue
+        if len(ref_rows) < 11:
+            return {"ok": False, "error": f"基准参考图不完整（仅 {len(ref_rows)}/11 行）"}
+
+        # Row-level best match across all uploaded screenshots (deduplicates overlapping scrolls!)
+        best_by_row: Dict[int, Tuple[float, int, List[bool], List[np.ndarray]]] = {}
+        per_image_rows: List[Dict[str, Any]] = []
+        for img_idx, im in enumerate(images):
+            hit_rows: List[int] = []
+            extracted_cnt = 0
+            # Try standard full-window layout first; if 0 canonical rows match, retry as tight cropped card panel!
+            for is_tight in (False, True):
+                try:
+                    card_rows = extract_collection_card_rows(im, tight_crop=is_tight)
+                except Exception:
+                    card_rows = []
+                extracted_cnt = max(extracted_cnt, len(card_rows))
+                mode_hits: List[int] = []
+                for tiles in card_rows:
+                    feats = [_tile_edge_feat(t) for t in tiles]
+                    scored = sorted(
+                        (
+                            (
+                                float(np.mean([_edge_ncc(feats[c], ref_rows[rr][c]) for c in ref_rows[rr]])),
+                                rr,
+                            )
+                            for rr in ref_rows
+                        ),
+                        reverse=True,
+                    )
+                    top_sc, top_r = scored[0]
+                    sec_sc = scored[1][0] if len(scored) > 1 else 0.0
+                    if top_sc >= 0.34 and (top_sc - sec_sc) >= 0.075:
+                        owned_flags = [_is_red_owned_tile(t) for t in tiles]
+                        mode_hits.append(top_r)
+                        prev = best_by_row.get(top_r)
+                        if prev is None or top_sc > prev[0]:
+                            best_by_row[top_r] = (round(top_sc, 3), img_idx, owned_flags, tiles)
+                if mode_hits:
+                    hit_rows = mode_hits
+                    break
+            per_image_rows.append({
+                "index": img_idx,
+                "extracted_rows": extracted_cnt,
+                "matched_rows": sorted(set(hit_rows)),
+            })
+
+        if not best_by_row:
+            return {
+                "ok": False,
+                "error": "未能从截图中识别出「💎 收藏品（第 1 页）」红品行，请确认截取的是第 1 页图鉴且包含完整 8 列。",
+                "per_image": per_image_rows,
+            }
+
+        vcat = self.data.get("verified_catalog_tab1") or {}
+        name_by_slot: Dict[str, str] = {}
+        for cid_s, info in vcat.items():
+            sl = info.get("slot")
+            if sl:
+                nm = info.get("name") or f"#{cid_s}"
+                name_by_slot[sl] = f"#{cid_s} {nm}" if not str(nm).startswith("#") else str(nm)
+
+        newly_owned: List[Dict[str, Any]] = []
+        newly_missing: List[Dict[str, Any]] = []
+        detected_owned = 0
+        detected_missing = 0
+        unchanged = 0
+        now_ts = round(time.time(), 1)
+
+        for rr in sorted(best_by_row.keys()):
+            sc_val, _img_i, owned_flags, tiles = best_by_row[rr]
+            cols_valid = sorted(ref_rows[rr].keys())
+            for c in cols_valid:
+                sl = f"r{rr:02d}_c{c}"
+                s = slot_meta.get(sl)
+                if s is None:
+                    continue
+                new_own = bool(owned_flags[c])
+                old_own = bool(s.get("owned"))
+                if new_own:
+                    detected_owned += 1
+                else:
+                    detected_missing += 1
+                if new_own != old_own:
+                    entry = {"slot": sl, "name": name_by_slot.get(sl) or sl, "confidence": sc_val}
+                    if new_own:
+                        newly_owned.append(entry)
+                    else:
+                        newly_missing.append(entry)
+                    if not dry_run:
+                        s["owned"] = new_own
+                        if not new_own:
+                            s.pop("auto_collected_ts", None)
+                            s.pop("auto_collected_label", None)
+                        elif save_new_crops and tiles[c].size > 0:
+                            # Upgrade reference thumbnail to full-color crop when newly unlocked!
+                            new_f = f"{sl}_owned.png"
+                            try:
+                                crop_pil = Image.fromarray(tiles[c]).resize((96, 96), Image.LANCZOS)
+                                crop_pil.save(os.path.join(self.ref_dir, new_f))
+                                s["file"] = new_f
+                            except Exception:
+                                pass
+                else:
+                    unchanged += 1
+
+        if not dry_run:
+            # Sync verified_catalog_tab1 owned flags with slots
+            slot_owned_map = {str(x.get("slot")): bool(x.get("owned")) for x in (self.data.get("slots") or [])}
+            for _cid, info in vcat.items():
+                sl = info.get("slot")
+                if sl in slot_owned_map:
+                    info["owned"] = slot_owned_map[sl]
+            slots_all = self.data.get("slots") or []
+            self.data["owned_count"] = sum(1 for x in slots_all if x.get("owned"))
+            self.data["missing_count"] = sum(1 for x in slots_all if not x.get("owned"))
+            self.data["last_import_ts"] = now_ts
+            self._persist()
+            self.reload()
+
+        matched_rows = sorted(best_by_row.keys())
+        unseen_rows = [r for r in sorted(ref_rows.keys()) if r not in best_by_row]
+        detected_total = detected_owned + detected_missing
+        msg = (
+            f"已识别 {len(images)} 张截图 · {len(matched_rows)}/11 行（{detected_total} 格："
+            f"已收录 {detected_owned} / 未收录 {detected_missing}）"
+        )
+        if newly_owned or newly_missing:
+            msg += f"；新增已收录 {len(newly_owned)} 件，改回未收录 {len(newly_missing)} 件"
+        else:
+            msg += "；与当前图谱完全一致"
+        if unseen_rows:
+            msg += f"（第 {','.join(str(r + 1) for r in unseen_rows)} 行未在截图中出现，保持原状态）"
+
+        return {
+            "ok": True,
+            "message": msg,
+            "images_count": len(images),
+            "matched_rows": [r + 1 for r in matched_rows],
+            "unseen_rows": [r + 1 for r in unseen_rows],
+            "detected_slots": detected_total,
+            "detected_owned": detected_owned,
+            "detected_missing": detected_missing,
+            "newly_owned": newly_owned,
+            "newly_missing": newly_missing,
+            "unchanged": unchanged,
+            "per_image": per_image_rows,
+            "summary": self.summary(),
+        }
 
     def _persist(self) -> None:
         tmp = self.db_path + ".tmp"
