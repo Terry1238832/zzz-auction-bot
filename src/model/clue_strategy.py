@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from .catalog import ROOM_PROFILES
-from .clues import ClueType
+from .clues import ClueType, is_avg_value_per_tile_text
 from .valuation import BoardState, ValuationResult
 
 
@@ -55,12 +55,7 @@ class ClueStrategyEngine:
         t = cand.clue_type_hint
 
         # Tier S++: God-Tier Clue — Average value per occupied tile!
-        if (
-            t == ClueType.AVG_VALUE_PER_TILE
-            or ("单格" in cand.title and ("平均" in cand.title or "均价" in cand.title))
-            or ("每格" in cand.title and "平均" in cand.title)
-            or ("average value per" in txt and "tile" in txt)
-        ):
+        if t == ClueType.AVG_VALUE_PER_TILE or is_avg_value_per_tile_text(cand.title):
             if val.god_clue_active:
                 return 0.02, "已拥有神级线索(重复)"
             return 0.88, "T0神级线索(单格均价)"
@@ -165,7 +160,7 @@ class ClueStrategyEngine:
         round_factor = {1: 0.90, 2: 1.00, 3: 0.92, 4: 0.72}.get(state.round_num, 0.85)
         if var_reduction >= 0.75:
             # God-tier clue (or God-tier + total_tiles synergy)
-            alpha = 0.145 * round_factor
+            alpha = 0.155 * round_factor
         elif var_reduction >= 0.45:
             alpha = 0.068 * round_factor
         else:
@@ -252,7 +247,7 @@ class ClueStrategyEngine:
 
         profile = ROOM_PROFILES.get(state.room, ROOM_PROFILES["富豪场"])
         ordinary_budget = int(profile.typical_value_mean * 0.014)
-        god_budget = int(profile.typical_value_mean * 0.055)
+        god_budget = int(profile.typical_value_mean * 0.060)
         best_net = 0.0
         best_choice: Optional[Tuple[ClueCandidate, float, float, str, int]] = None
 

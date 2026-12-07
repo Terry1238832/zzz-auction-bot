@@ -120,10 +120,10 @@ ROOM_PROFILES: Dict[str, RoomProfile] = {
         grid_rows=10,
         grid_cols=12,
         entry_fee=50_000,
-        starting_bid=500_000,
+        starting_bid=250_000,
         min_increment=250_000,
         early_bid_fees={2: 150_000, 3: 100_000, 4: 50_000},
-        # Calibrated from live ZZZ 3.4 新贵场 ground truth (entry=50k, start=500k, step=250k, boxes ~1.5M-2.4M)
+        # Calibrated from live ZZZ 3.4 新贵场 ground truth (entry=50k, start=250k, step=250k, boxes ~1.5M-2.8M)
         rarity_weights={"Z": 0.005, "S": 0.072, "A": 0.22, "B": 0.43, "C": 0.273},
         typical_value_mean=1_850_000.0,
         typical_value_std=520_000.0,
@@ -136,15 +136,14 @@ ROOM_PROFILES: Dict[str, RoomProfile] = {
         en_name="High Roller",
         grid_rows=10,
         grid_cols=12,
-        entry_fee=200_000,
-        starting_bid=500_000,
-        min_increment=100_000,
+        entry_fee=100_000,
+        starting_bid=600_000,
+        min_increment=500_000,
         early_bid_fees={2: 300_000, 3: 180_000, 4: 90_000},
-        # Aligned so 36-item expectation (~8.85M) and packed board mean (~8.54M) match
-        # typical_value_mean (8.6M) cleanly (entry_fee 200k = 2.3%, consistent with 新贵场 2.7%).
-        rarity_weights={"Z": 0.080, "S": 0.240, "A": 0.295, "B": 0.235, "C": 0.150},
-        typical_value_mean=8_600_000.0,
-        typical_value_std=2_400_000.0,
+        # Calibrated from 20+ live ZZZ 3.4 富豪场 ground-truth boxes (#168~#205: mean=5.71M, median=5.04M, std=2.13M)
+        rarity_weights={"Z": 0.041, "S": 0.164, "A": 0.295, "B": 0.300, "C": 0.200},
+        typical_value_mean=5_700_000.0,
+        typical_value_std=2_150_000.0,
         typical_filled_tiles=(96, 116),
         item_price_soft_cap=None,
     ),

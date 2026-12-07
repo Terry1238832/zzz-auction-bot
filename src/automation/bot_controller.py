@@ -33,6 +33,7 @@ from ..model import (
     ValuationResult,
 )
 from .calibration import CalibrationConfig
+from .red_collection import RedCollectionDB
 from .vision import FrameObservation, GamePhase, ScreenVision
 from .win32_driver import VK_F8, VK_F9, VK_F10, VK_RETURN, VK_SPACE, Win32Driver, WindowInfo, is_key_pressed
 
@@ -40,8 +41,23 @@ from .win32_driver import VK_F8, VK_F9, VK_F10, VK_RETURN, VK_SPACE, Win32Driver
 ROOM_DEFAULT_BID_CAPS = {
     "大众场": 800_000,
     "新贵场": 4_500_000,
-    "富豪场": 12_000_000,
+    "富豪场": 9_500_000,  # Live 富豪场 boxes hit 10M+ (#171 actual 10,006,800); B* still caps small boxes dynamically
 }
+
+
+def _is_valid_bid_grid(val: int, start_bid: int, step: int) -> bool:
+    """
+    Validate OCR bid number against exact ZZZ 3.4 server price grid: `start_bid + k * step`.
+    Critical for 富豪场 where start_bid=600,000 and step=500,000 (legal bids 600k, 1.1M, ..., 3.6M
+    are congruent to 100k mod 500k and NEVER divisible by 500k!).
+    """
+    if val <= 0 or step <= 0:
+        return False
+    if start_bid > 0 and val >= start_bid and ((val - start_bid) % step == 0):
+        return True
+    if start_bid <= 0 and val >= step and (val % step == 0):
+        return True
+    return False
 
 
 @dataclass
@@ -53,6 +69,8 @@ class BotConfig:
     auto_click_enabled: bool = False       # False = Assist HUD only; True = Full-Auto!
     auto_requeue: bool = False             # Auto-click room + 匹配 after settlement
     auto_room_switch: bool = True          # Auto promote/demote room tier in LOBBY by live balance
+    auto_claim_rewards: bool = True        # Auto-claim weekly/season tasks in LOBBY (拍卖任务 -> 一键领取)
+    auto_keep_red_collection: bool = True  # Auto-select uncollected Tab-1 red items in WAREHOUSE_MODAL when balance safe
     rising_upgrade_balance: int = 3_200_000    # >= 320w -> upgrade 大众场 -> 新贵场
     rising_downgrade_balance: int = 2_200_000  # < 220w  -> downgrade 新贵场 -> 大众场
     high_upgrade_balance: int = 9_000_000      # >= 900w -> upgrade 新贵场 -> 富豪场
@@ -64,6 +82,57 @@ class BotConfig:
     cloud_mode: bool = True
     cloud_latency_ms: int = 160
     preferred_hwnd: Optional[int] = None
+
+    _PERSIST_FIELDS = (
+        "room", "my_bidder", "risk_mode", "auto_click_enabled", "auto_requeue",
+        "auto_room_switch", "auto_claim_rewards", "auto_keep_red_collection",
+        "rising_upgrade_balance", "rising_downgrade_balance",
+        "high_upgrade_balance", "high_downgrade_balance",
+        "hard_max_bid_cap", "poll_interval_sec", "action_cooldown_sec",
+        "cloud_mode", "cloud_latency_ms",
+    )
+
+    @classmethod
+    def default_config_path(cls) -> str:
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        return os.path.join(root, "data", "user_config.json")
+
+    @classmethod
+    def load_user_config(cls, path: Optional[str] = None) -> "BotConfig":
+        cfg = cls()
+        fp = path or cls.default_config_path()
+        if not os.path.isfile(fp):
+            return cfg
+        try:
+            with open(fp, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return cfg
+            for k in cls._PERSIST_FIELDS:
+                if k not in raw:
+                    continue
+                val = raw[k]
+                if k == "room" and val not in ROOM_PROFILES:
+                    continue
+                if k == "risk_mode" and val not in ("conservative", "balanced", "aggressive"):
+                    continue
+                if val is not None:
+                    setattr(cfg, k, val)
+        except Exception:
+            pass
+        return cfg
+
+    def save_user_config(self, path: Optional[str] = None) -> None:
+        fp = path or self.default_config_path()
+        try:
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            data = {k: getattr(self, k) for k in self._PERSIST_FIELDS}
+            tmp = fp + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, fp)
+        except Exception:
+            pass
 
 
 @dataclass
@@ -107,6 +176,7 @@ class AuctionBotController:
 
         self.driver = Win32Driver(cloud_mode=self.cfg.cloud_mode, cloud_latency_ms=self.cfg.cloud_latency_ms)
         self.vision = ScreenVision(catalog, calibration)
+        self.red_collection = RedCollectionDB()
         self.val_engine = ValuationEngine(catalog, n_particles=1200)
         self.clue_engine = ClueStrategyEngine()
         self.bid_engine = BiddingPolicyEngine(target_roi_margin=0.06)
@@ -135,21 +205,57 @@ class AuctionBotController:
         self._settlement_logged_val: Optional[int] = None
         self._last_settlement_box_value: Optional[int] = None
         self._prev_settlement_box_sample: Optional[int] = None
+        self._last_settlement_winner_name: Optional[str] = None
         self._last_settlement_winner_cost: Optional[int] = None
+        self._last_settlement_winner_profit: Optional[int] = None
+        self._last_settlement_my_profit: Optional[int] = None
         self._last_settlement_won: Optional[bool] = None
+        self._last_settlement_others: List[Dict[str, Any]] = []
+        self._settlement_first_seen_ts: Optional[float] = None
+        self._settlement_skip_clicked: bool = False
+        self._settlement_stable_polls: int = 0
+        self._settlement_complete_captured: bool = False
+        self._pending_settlement_img: Optional[Any] = None
         self._match_start_balance: Optional[int] = None
         self._latest_balance: Optional[int] = None
+        self._lobby_match_clicked: bool = False
+        self._last_saved_balance_after: Optional[int] = None
         self._last_v_mean: Optional[int] = None
+        self._last_v_median: Optional[int] = None
+        self._last_b_star: Optional[int] = None
+        self._last_uncertainty: Optional[float] = None
+        self._last_god_clue: bool = False
+        self._last_ui_min: Optional[int] = None
+        self._last_ui_max: Optional[int] = None
+        self._my_bid_history: List[int] = []
+        self._final_bid_board_best: Dict[str, Dict[str, Any]] = {}
         self._match_result_saved: bool = False
         self._saw_warehouse_modal: bool = False
+        self._warehouse_red_checked: bool = False
+        self._kept_red_items: List[Dict[str, Any]] = []
+        self._saved_settlement_shot: bool = False
+        self._observed_start_bid: Optional[int] = None
+        self._fa_val_cache: Tuple[Any, Optional[ValuationResult]] = (None, None)
         self._results_version: int = 0
         self._room_select_attempts: int = 0
         self._room_upgrade_backoff_until: float = 0.0
+        self._last_task_check_ts: float = time.time()
+        self._task_check_cooldown_until: float = 0.0
+        self._matches_since_task_check: int = 2  # Sweep once after 1st match post-launch, then every 3 matches or on badge
+        self._task_open_attempts: int = 0
+        self._task_claim_clicks: int = 0
         self._start_ts: float = time.time()
 
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         self.log_path = os.path.join(root, "data", "match_history.jsonl")
         self.results_path = os.path.join(root, "data", "match_results.jsonl")
+        self.settlement_shots_dir = os.path.join(root, "data", "settlement_shots")
+        try:
+            prev_rows = self.load_match_results()
+            if prev_rows and prev_rows[-1].get("balance_after"):
+                self._last_saved_balance_after = int(prev_rows[-1]["balance_after"])
+        except Exception:
+            pass
 
     def compute_target_room(self, balance: int, now: Optional[float] = None) -> str:
         """
@@ -200,11 +306,50 @@ class AuctionBotController:
             pass
         return rows
 
+    def _save_cropped_settlement_jpg(self, img, seq: int) -> Optional[str]:
+        """Save a tight, UID-free JPEG of the settlement modal (x=0.18..0.84, y=0.125..0.865) ~45-60KB."""
+        try:
+            os.makedirs(self.settlement_shots_dir, exist_ok=True)
+            W, H = img.size
+            crop = img.crop((int(W * 0.180), int(H * 0.125), int(W * 0.840), int(H * 0.865))).convert("RGB")
+            if crop.width > 960:
+                nh = max(1, int(round(crop.height * (960.0 / crop.width))))
+                crop = crop.resize((960, nh), resample=1)
+            fname = f"match_{seq}.jpg"
+            out_path = os.path.join(self.settlement_shots_dir, fname)
+            tmp_path = out_path + ".tmp"
+            crop.save(tmp_path, format="JPEG", quality=80, optimize=True)
+            os.replace(tmp_path, out_path)
+            # Prune oldest shots if > 150 files so disk stays < 8MB
+            try:
+                files = sorted(
+                    (f for f in os.listdir(self.settlement_shots_dir) if f.startswith("match_") and f.endswith(".jpg")),
+                    key=lambda fn: int(fn[6:-4]) if fn[6:-4].isdigit() else 0,
+                )
+                for old_fn in files[:-150]:
+                    os.remove(os.path.join(self.settlement_shots_dir, old_fn))
+            except Exception:
+                pass
+            return fname
+        except Exception:
+            return None
+
     def append_match_result(self, rec: dict) -> None:
         try:
             os.makedirs(os.path.dirname(self.results_path), exist_ok=True)
+            seq = 1
+            if os.path.exists(self.results_path):
+                with open(self.results_path, "r", encoding="utf-8") as rf:
+                    seq = sum(1 for ln in rf if ln.strip()) + 1
+            if self._pending_settlement_img is not None and not rec.get("settlement_shot"):
+                shot_fn = self._save_cropped_settlement_jpg(self._pending_settlement_img, seq)
+                if shot_fn:
+                    rec["settlement_shot"] = shot_fn
+                self._pending_settlement_img = None
             with open(self.results_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if rec.get("balance_after") and int(rec["balance_after"]) > 0:
+                self._last_saved_balance_after = int(rec["balance_after"])
             self._results_version += 1
         except Exception:
             pass
@@ -236,11 +381,34 @@ class AuctionBotController:
             self._settlement_logged_val = None
             self._last_settlement_box_value = None
             self._prev_settlement_box_sample = None
+            self._last_settlement_winner_name = None
             self._last_settlement_winner_cost = None
+            self._last_settlement_winner_profit = None
+            self._last_settlement_my_profit = None
             self._last_settlement_won = None
+            self._last_settlement_others = []
+            self._settlement_first_seen_ts = None
+            self._settlement_skip_clicked = False
+            self._settlement_stable_polls = 0
+            self._settlement_complete_captured = False
+            self._pending_settlement_img = None
             self._last_v_mean = None
+            self._last_v_median = None
+            self._last_b_star = None
+            self._last_uncertainty = None
+            self._last_god_clue = False
+            self._last_ui_min = None
+            self._last_ui_max = None
+            self._my_bid_history = []
+            self._final_bid_board_best = {}
             self._match_result_saved = False
             self._saw_warehouse_modal = False
+            self._warehouse_red_checked = False
+            self._kept_red_items = []
+            self._saved_settlement_shot = False
+            self._observed_start_bid = None
+            self._fa_val_cache = (None, None)
+            self._lobby_match_clicked = False
             if self._latest_balance is not None:
                 self._match_start_balance = self._latest_balance
 
@@ -329,65 +497,101 @@ class AuctionBotController:
           「出价过低」 or disables the button to 「请提高出价」 -> ZERO loss!).
         """
         profile = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"])
-        small_step = max(1_000, obs.small_bid_step or profile.min_increment)
-        big_step = max(small_step, obs.big_bid_step or (small_step * 5))
-        min_valid = profile.starting_bid if obs.current_highest_bid <= 0 else (obs.current_highest_bid + small_step)
+        small_step = max(1_000, obs.small_bid_step if obs.small_bid_step >= 10_000 else profile.min_increment)
+        big_step = max(small_step, obs.big_bid_step if obs.big_bid_step >= small_step else (small_step * 4))
+        start_bid = self._observed_start_bid or profile.starting_bid
+        min_valid = start_bid if obs.current_highest_bid <= 0 else (obs.current_highest_bid + small_step)
 
         desired_bid = max(min_valid, int(target_bid))
-        # Snap desired_bid to legal step grid without exceeding hard_ceiling
+        # Snap desired_bid strictly onto legal server grid `start_bid + k * small_step`
+        if desired_bid > start_bid:
+            k_snap = (desired_bid - start_bid) // small_step
+            snapped = start_bid + k_snap * small_step
+            if snapped < min_valid:
+                snapped += small_step
+            desired_bid = snapped
         if desired_bid > hard_ceiling:
             return f"⚠ 熔断撤回！目标出价 {desired_bid:,} > 上限 {hard_ceiling:,}", False, desired_bid
 
-        wx, wy = self.calibration.center_norm("neutral_wake_pt")
-        self.driver.ensure_target_exposed(win, wx, wy)
-        self.driver.click_norm(win, wx, wy)
-        time.sleep(0.18)
+        now_ts = time.time()
+        clutch = obs.seconds_left <= 6.5
+        canvas_warm = (now_ts - self._last_action_ts) < 5.5
+
+        # ULTRA-FAST LIMIT-ORDER PATH (<80ms!):
+        # When the panel's 「我的出价」 on the fresh frame (captured <100ms ago) ALREADY equals desired_bid
+        # (ZZZ auto-advances 「我的出价」 to 1st+step whenever an opponent bids!), AND passes ALL 4 safety checks,
+        # submit 「确认出价」 immediately without wasting 1.5s on wake + redundant OCR!
+        if (
+            obs.staged_my_bid > 0
+            and _is_valid_bid_grid(obs.staged_my_bid, start_bid, small_step)
+            and obs.staged_my_bid == desired_bid
+            and obs.staged_my_bid > obs.current_highest_bid
+            and obs.staged_my_bid <= hard_ceiling
+            and (canvas_warm or clutch)
+        ):
+            cx, cy = self.calibration.center_norm("confirm_bid_btn")
+            self.driver.ensure_target_exposed(win, cx, cy)
+            self.driver.click_norm(win, cx, cy)
+            return f"⚡ 极速限价「确认出价」{obs.staged_my_bid:,} (免调价秒确认)!", True, obs.staged_my_bid
+
+        if not canvas_warm:
+            wx, wy = self.calibration.center_norm("neutral_wake_pt")
+            self.driver.ensure_target_exposed(win, wx, wy)
+            self.driver.click_norm(win, wx, wy)
+            time.sleep(0.10 if clutch else 0.16)
+        else:
+            cx0, cy0 = self.calibration.center_norm("confirm_bid_btn")
+            self.driver.ensure_target_exposed(win, cx0, cy0)
 
         from .vision import _parse_int_tokens
+        step_gap = (0.10 if clutch else 0.14) if self.cfg.cloud_mode else 0.09
+        settle_wait = (0.15 if clutch else 0.22) if self.cfg.cloud_mode else 0.12
 
         def _click_steps(diff: int) -> None:
             if diff > 0:
                 n_big = min(15, diff // big_step)
                 rem = diff - n_big * big_step
-                n_small = min(4, rem // small_step)
+                n_small = min(8, rem // small_step)
                 if n_big > 0:
                     bx, by = self.calibration.center_norm("bid_plus_big_btn")
                     for _ in range(n_big):
                         self.driver.click_norm(win, bx, by)
-                        time.sleep(0.14)
+                        time.sleep(step_gap)
                 if n_small > 0:
                     sx, sy = self.calibration.center_norm("bid_plus_small_btn")
                     for _ in range(n_small):
                         self.driver.click_norm(win, sx, sy)
-                        time.sleep(0.14)
+                        time.sleep(step_gap)
             elif diff < 0:
                 n_minus = min(15, (-diff) // small_step)
                 if n_minus > 0:
                     dx, dy = self.calibration.center_norm("bid_minus_btn")
                     for _ in range(n_minus):
                         self.driver.click_norm(win, dx, dy)
-                        time.sleep(0.14)
+                        time.sleep(step_gap)
 
         def _read_live_bid_state(prev_1st: int, expect_change_from: Optional[int] = None) -> Tuple[Optional[int], int]:
             cur_1st = prev_1st
             cur_stg: Optional[int] = None
-            for _retry in range(2):
+            max_tries = 4 if self.cfg.cloud_mode else 2
+            retry_gap = 0.13 if clutch else 0.16
+            for _retry in range(max_tries):
                 chk_img = self.vision.capture_window(win)
                 stg_txt = self.vision.ocr_line(chk_img, "bid_staged_area")
                 r1_txt = self.vision.ocr_line(chk_img, "bid_1st_row")
                 r1_nums = [n for n in _parse_int_tokens(r1_txt) if n >= 1000]
-                if r1_nums and r1_nums[0] % small_step == 0 and r1_nums[0] > cur_1st:
+                if r1_nums and _is_valid_bid_grid(r1_nums[0], start_bid, small_step) and r1_nums[0] > cur_1st:
                     cur_1st = r1_nums[0]
                 stg_nums = [n for n in _parse_int_tokens(stg_txt) if n >= 1000]
-                if stg_nums and stg_nums[0] % small_step == 0:
+                if stg_nums and _is_valid_bid_grid(stg_nums[0], start_bid, small_step):
                     cur_stg = stg_nums[0]
-                    # If we just clicked step buttons and digits haven't rolled yet, wait 1 short retry!
-                    if expect_change_from is not None and cur_stg == expect_change_from and _retry == 0:
-                        time.sleep(0.20)
+                    # Poll rapidly and submit the instant CloudGame paints the updated price!
+                    if expect_change_from is not None and cur_stg == expect_change_from and _retry < max_tries - 1:
+                        time.sleep(retry_gap)
                         continue
                     break
-                if _retry == 0:
-                    time.sleep(0.20)
+                if _retry < max_tries - 1:
+                    time.sleep(retry_gap)
             return cur_stg, cur_1st
 
         # Re-read live staged bid & 1st right after wake so step delta is exact!
@@ -396,23 +600,25 @@ class AuctionBotController:
         pre_r1_txt = self.vision.ocr_line(pre_img, "bid_1st_row")
         pre_r1_nums = [n for n in _parse_int_tokens(pre_r1_txt) if n >= 1000]
         live_1st = obs.current_highest_bid
-        if pre_r1_nums and pre_r1_nums[0] % small_step == 0 and pre_r1_nums[0] > live_1st:
+        if pre_r1_nums and _is_valid_bid_grid(pre_r1_nums[0], start_bid, small_step) and pre_r1_nums[0] > live_1st:
             live_1st = pre_r1_nums[0]
         if live_1st > 0 and (live_1st + small_step) > hard_ceiling:
             return f"⚠ 竞价前检测到对手已抬至 {live_1st:,}（超上限 {hard_ceiling:,}），安全放弃！", False, live_1st
 
         pre_staged_nums = [n for n in _parse_int_tokens(pre_staged_txt) if n >= 1000]
-        if pre_staged_nums and pre_staged_nums[0] % small_step == 0:
+        pre_ocr_fresh = False
+        if pre_staged_nums and _is_valid_bid_grid(pre_staged_nums[0], start_bid, small_step):
             curr_staged = pre_staged_nums[0]
-        elif obs.staged_my_bid > 0 and obs.staged_my_bid % small_step == 0:
+            pre_ocr_fresh = True
+        elif obs.staged_my_bid > 0 and _is_valid_bid_grid(obs.staged_my_bid, start_bid, small_step):
             curr_staged = obs.staged_my_bid
         elif live_1st <= 0:
-            curr_staged = profile.starting_bid
+            curr_staged = start_bid
         else:
             return f"⚠ 无法确认当前「我的出价」({pre_staged_txt})，安全撤回避免误出价！", False, 0
 
         # Update desired_bid if opponent raised modestly (still <= hard_ceiling) during wake
-        live_min_valid = profile.starting_bid if live_1st <= 0 else (live_1st + small_step)
+        live_min_valid = start_bid if live_1st <= 0 else (live_1st + small_step)
         desired_bid = max(desired_bid, live_min_valid)
         if desired_bid > hard_ceiling:
             return f"⚠ 现价升至 {live_1st:,}，跟价 {desired_bid:,} > 上限 {hard_ceiling:,}，安全放弃！", False, desired_bid
@@ -420,9 +626,13 @@ class AuctionBotController:
         delta = desired_bid - curr_staged
         if delta != 0:
             _click_steps(delta)
-            time.sleep(0.24)
-
-        live_staged, live_1st = _read_live_bid_state(live_1st, expect_change_from=(curr_staged if delta != 0 else None))
+            time.sleep(settle_wait)
+            live_staged, live_1st = _read_live_bid_state(live_1st, expect_change_from=curr_staged)
+        elif pre_ocr_fresh:
+            # Zero stepping needed and pre_img JUST verified staged & 1st -> skip redundant second OCR!
+            live_staged = curr_staged
+        else:
+            live_staged, live_1st = _read_live_bid_state(live_1st, expect_change_from=None)
 
         # Fast in-place +step recovery (canvas is ALREADY awake!):
         # If an opponent raised normally during stepping AND (live_1st + small_step) is still <= hard_ceiling,
@@ -436,7 +646,7 @@ class AuctionBotController:
             bump_delta = bump_target - live_staged
             if bump_delta > 0:
                 _click_steps(bump_delta)
-                time.sleep(0.24)
+                time.sleep(settle_wait)
                 desired_bid = bump_target
                 live_staged, live_1st = _read_live_bid_state(live_1st, expect_change_from=live_staged)
 
@@ -444,8 +654,11 @@ class AuctionBotController:
             return "⚠ 确认前 OCR 未读清「我的出价」，触发硬熔断撤回！", False, 0
         if live_staged > hard_ceiling:
             return f"⚠ 防钓鱼硬熔断！面板出价 {live_staged:,} > 上限 {hard_ceiling:,}，绝不点确认！", False, live_staged
-        if live_staged > desired_bid + small_step:
-            return f"⚠ 防超调熔断！面板出价 {live_staged:,} 超出目标价 {desired_bid:,}，撤回本轮！", False, live_staged
+        # Allow legitimate opponent rallies where ZZZ auto-advances staged_bid to (live_1st + small_step),
+        # while still strictly capped by `hard_ceiling` above and rejecting accidental multi-step overshoots!
+        max_expected = max(desired_bid, (live_1st + small_step) if live_1st > 0 else desired_bid) + small_step
+        if live_staged > max_expected:
+            return f"⚠ 防超调熔断！面板出价 {live_staged:,} 超出目标价 {max_expected - small_step:,}，撤回本轮！", False, live_staged
         if live_staged <= live_1st:
             # Opponent raised again (or past ceiling) -> NEVER touch 「最低出价」!
             return f"⚠ 调价期间对手已抬至 {live_1st:,}（>= 面板 {live_staged:,}），安全放弃本拍防钓鱼！", False, live_staged
@@ -482,23 +695,47 @@ class AuctionBotController:
         obs, img = self.vision.observe(win)
 
         # Track live balance & whether we have entered an active match.
-        # CRITICAL: Only capture `_match_start_balance` in LOBBY (before entry fees like 50k/200k are deducted!).
+        # CRITICAL: ZZZ deducts room entry fees (50k 新贵场 / 100k 富豪场) as soon as matchmaking locks in
+        # (while LOBBY is still visible or flashing after 「准备」). Never let that entry-fee deduction
+        # overwrite our pre-match `_match_start_balance`, or every match's net profit is overstated by +entry_fee!
+        known_entry_fees = {p.entry_fee for p in ROOM_PROFILES.values() if p.entry_fee > 0}
+        if obs.phase == GamePhase.MATCH_CONFIRM:
+            self._lobby_match_clicked = True
+        elif obs.phase in (GamePhase.TASK_MODAL, GamePhase.REWARD_MODAL):
+            self._lobby_match_clicked = False
+
         if obs.my_balance is not None and obs.my_balance > 0:
             self._latest_balance = obs.my_balance
             if obs.phase == GamePhase.LOBBY and not self._in_match:
-                self._match_start_balance = obs.my_balance
+                if self._match_start_balance is None:
+                    self._match_start_balance = obs.my_balance
+                elif obs.my_balance > self._match_start_balance:
+                    # Coins rose in LOBBY (e.g. weekly/season task rewards claimed) -> always rebase!
+                    self._match_start_balance = obs.my_balance
+                elif obs.my_balance < self._match_start_balance:
+                    drop = self._match_start_balance - obs.my_balance
+                    if drop not in known_entry_fees and not self._lobby_match_clicked:
+                        self._match_start_balance = obs.my_balance
 
         if obs.phase in (
             GamePhase.PERSONAL_CLUE,
             GamePhase.PUBLIC_CLUE,
             GamePhase.RARE_CLUE_AUCTION,
+            GamePhase.BLITZ_WAIT,
             GamePhase.FINAL_AUCTION,
             GamePhase.BID_ALERT_MODAL,
             GamePhase.SETTLEMENT,
             GamePhase.WAREHOUSE_MODAL,
         ):
             if not self._in_match and self._match_start_balance is None and self._latest_balance is not None:
-                self._match_start_balance = self._latest_balance
+                prof_cur = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"])
+                if (
+                    self._last_saved_balance_after is not None
+                    and 0 <= (self._last_saved_balance_after - self._latest_balance) <= prof_cur.entry_fee + 250_000
+                ):
+                    self._match_start_balance = self._last_saved_balance_after
+                else:
+                    self._match_start_balance = self._latest_balance + prof_cur.entry_fee
             self._in_match = True
 
         # Track true highest round reached in this match!
@@ -516,10 +753,22 @@ class AuctionBotController:
         # Track opponent raises & enforce monotonic Final Auction highest-bid floor!
         curr_bid_ocr_glitch = False
         if obs.phase == GamePhase.FINAL_AUCTION:
-            step_unit = max(1_000, obs.small_bid_step or ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"]).min_increment)
+            prof_fa = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"])
+            step_unit = max(1_000, obs.small_bid_step if obs.small_bid_step >= 10_000 else prof_fa.min_increment)
+            # Self-adapt starting bid if first frame shows clean staged bid (e.g. 600k in 富豪场) while 1st == 0
+            if (
+                self._observed_start_bid is None
+                and self._auction_highest_bid == 0
+                and obs.current_highest_bid == 0
+                and obs.staged_my_bid >= 20_000
+                and obs.staged_my_bid % 10_000 == 0
+                and obs.staged_my_bid <= prof_fa.starting_bid * 2
+            ):
+                self._observed_start_bid = obs.staged_my_bid
+            eff_start = self._observed_start_bid or prof_fa.starting_bid
             raw_bid = obs.current_highest_bid
-            if raw_bid > 0 and (raw_bid % step_unit != 0):
-                # Mid-roll / garbled OCR digit (not a legal multiple of small_step) -> never act on it!
+            if raw_bid > 0 and not _is_valid_bid_grid(raw_bid, eff_start, step_unit):
+                # Mid-roll / garbled OCR digit (not on `start_bid + k * step_unit` grid) -> never act on it!
                 curr_bid_ocr_glitch = True
                 obs.current_highest_bid = self._auction_highest_bid
             elif raw_bid < self._auction_highest_bid:
@@ -529,6 +778,20 @@ class AuctionBotController:
             elif raw_bid > self._auction_highest_bid:
                 self._auction_highest_bid = raw_bid
 
+            # Merge 4-player bid leaderboard rows (strictly validated on legal server bid grid!)
+            for br in obs.final_bid_board:
+                b_amt = int(br.get("bid") or 0)
+                ptag = br.get("player")
+                if not ptag or b_amt <= 0 or not _is_valid_bid_grid(b_amt, eff_start, step_unit):
+                    continue
+                prev_entry = self._final_bid_board_best.get(ptag)
+                if prev_entry is None or b_amt > int(prev_entry.get("bid") or 0):
+                    self._final_bid_board_best[ptag] = {
+                        "player": ptag,
+                        "is_self": bool(br.get("is_self")),
+                        "bid": b_amt,
+                    }
+
         if obs.current_highest_bid > self._last_highest_bid and not obs.am_i_highest_bidder:
             self.opponent_history.append(("通用", obs.current_highest_bid))
             self._last_highest_bid = obs.current_highest_bid
@@ -537,25 +800,99 @@ class AuctionBotController:
         if obs.my_bids_used_known:
             self.my_bids_used = obs.my_bids_used
 
-        # Returning to LOBBY from a match: log exact wallet_delta enriched with captured settlement box_value/winner_cost!
+        # Returning to LOBBY from a match: log exact wallet_delta enriched with FULL settlement & 4-player telemetry!
         if obs.phase == GamePhase.LOBBY and self._in_match:
             if not self._match_result_saved and self._match_start_balance is not None and obs.my_balance is not None:
                 delta = obs.my_balance - self._match_start_balance
                 won_flag = bool(self._saw_warehouse_modal or self._last_settlement_won)
                 has_gt = self._last_settlement_box_value is not None
+
+                # Build sorted 4-player final bid leaderboard + unified players settlement breakdown
+                final_bids = sorted(
+                    self._final_bid_board_best.values(),
+                    key=lambda x: int(x.get("bid") or 0),
+                    reverse=True,
+                )
+                for idx_fb, fb in enumerate(final_bids, 1):
+                    fb["rank"] = idx_fb
+                bid_by_player = {fb["player"]: int(fb["bid"]) for fb in final_bids if fb.get("player")}
+
+                others_tags = {o.get("player") for o in self._last_settlement_others if o.get("player")}
+                missing_tags = [p for p in ("1P", "2P", "3P", "4P") if p not in others_tags]
+                if won_flag:
+                    winner_tag = "1P"
+                elif len(missing_tags) == 1:
+                    winner_tag = missing_tags[0]
+                elif final_bids:
+                    winner_tag = final_bids[0].get("player")
+                else:
+                    winner_tag = None
+
+                winner_bid = bid_by_player.get(winner_tag) if winner_tag else (
+                    self._auction_highest_bid if self._auction_highest_bid > 0 else None
+                )
+                winner_profit = self._last_settlement_winner_profit
+                if (
+                    winner_profit is None
+                    and self._last_settlement_box_value is not None
+                    and self._last_settlement_winner_cost is not None
+                ):
+                    winner_profit = self._last_settlement_box_value - self._last_settlement_winner_cost
+
+                players_summary: List[Dict[str, Any]] = []
+                if has_gt or self._last_settlement_winner_cost is not None or self._last_settlement_winner_name:
+                    players_summary.append({
+                        "role": "winner",
+                        "player": winner_tag,
+                        "name": self._last_settlement_winner_name,
+                        "is_self": won_flag,
+                        "bid": winner_bid,
+                        "cost": self._last_settlement_winner_cost,
+                        "profit": winner_profit,
+                    })
+                for o in self._last_settlement_others:
+                    pt = o.get("player")
+                    players_summary.append({
+                        "role": "other",
+                        "player": pt,
+                        "is_self": bool(o.get("is_self")),
+                        "bid": bid_by_player.get(pt, 0 if final_bids else None),
+                        "profit": o.get("profit"),
+                    })
+
+                src_tag = (
+                    "wallet_delta+settlement_full"
+                    if self._settlement_complete_captured
+                    else ("wallet_delta+settlement_ocr" if has_gt else "wallet_delta")
+                )
                 self.append_match_result({
                     "ts": now,
                     "room": self.cfg.room,
                     "won": won_flag,
                     "box_value": self._last_settlement_box_value,
+                    "winner_name": self._last_settlement_winner_name,
                     "winner_cost": self._last_settlement_winner_cost,
+                    "winner_profit": winner_profit,
                     "my_net_profit": delta,
+                    "settlement_my_profit": self._last_settlement_my_profit,
                     "sunk_cost": self.sunk_cost,
                     "model_v_mean": self._last_v_mean,
+                    "model_v_median": self._last_v_median,
+                    "model_b_star": self._last_b_star,
+                    "model_uncertainty": self._last_uncertainty,
+                    "model_god_clue": self._last_god_clue,
+                    "ui_min_value": self._last_ui_min,
+                    "ui_max_value": self._last_ui_max,
+                    "clues": [c.raw_text for c in self.accumulated_clues if c.raw_text],
+                    "my_bids": list(self._my_bid_history),
+                    "final_bids": final_bids,
+                    "players": players_summary,
+                    "kept_red_items": list(self._kept_red_items),
                     "balance_after": obs.my_balance,
-                    "source": "wallet_delta+settlement_ocr" if has_gt else "wallet_delta",
+                    "source": src_tag,
                 })
                 self._match_result_saved = True
+            self._matches_since_task_check += 1
             self.reset_match()
 
         # Run Bayesian Valuation
@@ -566,6 +903,25 @@ class AuctionBotController:
             GamePhase.RARE_CLUE_AUCTION,
             GamePhase.FINAL_AUCTION,
         ):
+            # Guard against garbled single-frame OCR on ui_valuation_bar (e.g. '350 ~ 653' in 富豪场!)
+            prof_ui = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"])
+            min_sane_ui_max = max(4_000, int(prof_ui.typical_value_mean * 0.015))
+            ui_min_use = obs.ui_min_value
+            ui_max_use = obs.ui_max_value
+            if ui_max_use is not None:
+                is_tiny_glitch = ui_max_use < min_sane_ui_max
+                is_collapse_glitch = (
+                    self._last_ui_max is not None
+                    and self._last_ui_max >= min_sane_ui_max
+                    and ui_max_use < self._last_ui_max * 0.15
+                )
+                if is_tiny_glitch or is_collapse_glitch:
+                    ui_min_use = float(self._last_ui_min) if self._last_ui_min is not None else None
+                    ui_max_use = float(self._last_ui_max) if self._last_ui_max is not None else None
+            elif self._last_ui_max is not None:
+                ui_min_use = float(self._last_ui_min) if self._last_ui_min is not None else None
+                ui_max_use = float(self._last_ui_max)
+
             state = BoardState(
                 room=self.cfg.room,
                 round_num=obs.round_num,
@@ -573,13 +929,32 @@ class AuctionBotController:
                 opponent_bidders=list(self.cfg.opponent_bidders),
                 items=obs.board_items,
                 clues=list(self.accumulated_clues),
-                ui_min_value=obs.ui_min_value,
-                ui_max_value=obs.ui_max_value,
+                ui_min_value=ui_min_use,
+                ui_max_value=ui_max_use,
                 bottom_most_row_exclusive=obs.bottom_most_row_exclusive,
                 board_fully_segmented=False,
             )
-            val_res = self.val_engine.evaluate(state)
+            if obs.phase == GamePhase.FINAL_AUCTION:
+                # Board & clues are frozen during FINAL_AUCTION -> cache posterior to save ~200ms per 5s clutch tick!
+                fa_key = (
+                    self.cfg.room, obs.round_num, ui_min_use, ui_max_use,
+                    len(self.accumulated_clues), len(obs.board_items), obs.revealed_tiles_count,
+                )
+                if self._fa_val_cache[0] == fa_key and self._fa_val_cache[1] is not None:
+                    val_res = self._fa_val_cache[1]
+                else:
+                    val_res = self.val_engine.evaluate(state)
+                    self._fa_val_cache = (fa_key, val_res)
+            else:
+                val_res = self.val_engine.evaluate(state)
             self._last_v_mean = int(round(val_res.v_mean))
+            self._last_v_median = int(round(val_res.v_median))
+            self._last_uncertainty = round(float(val_res.uncertainty_ratio), 4)
+            self._last_god_clue = bool(val_res.god_clue_active)
+            if ui_min_use is not None:
+                self._last_ui_min = int(round(ui_min_use))
+            if ui_max_use is not None:
+                self._last_ui_max = int(round(ui_max_use))
         else:
             state = BoardState(room=self.cfg.room, round_num=obs.round_num, my_bidder=self.cfg.my_bidder)
 
@@ -620,7 +995,58 @@ class AuctionBotController:
                     "px": sx, "py": sy, "diag": self.driver.last_click_diag,
                 })
 
-        # ---------------- PHASE 1: LOBBY (按余额自动换场 + 确认黄框已切到目标场次 -> 再点匹配!) ----------------
+        # ---------------- PHASE 0.6: REWARD MODAL (「获得」奖励/硬币弹窗 -> 自动点「✓ 确认」!) ----------------
+        elif obs.phase == GamePhase.REWARD_MODAL:
+            if self.cfg.auto_click_enabled and (now - self._last_alert_click_ts >= 1.0):
+                rx, ry = self.calibration.center_norm("reward_modal_confirm_btn")
+                sx, sy = self.driver.click_cloud_button(win, rx, ry, idempotent=True, gap_sec=0.25)
+                self._last_alert_click_ts = time.time()
+                self._last_action_ts = time.time()
+                action_executed = f"🎁 检测到「获得」奖励弹窗，已自动点击「确认」({sx},{sy})！"
+                self._log_event({
+                    "ts": now, "event": "reward_modal_confirm",
+                    "raw": obs.raw_ocr_lines.get("phase_banner", []),
+                    "px": sx, "py": sy, "diag": self.driver.last_click_diag,
+                })
+
+        # ---------------- PHASE 0.7: TASK MODAL (「任务清单」每周/赛季奖励 -> 一键领取 -> 关闭回大厅!) ----------------
+        elif obs.phase == GamePhase.TASK_MODAL:
+            self._task_open_attempts = 0
+            if can_act and self.cfg.auto_claim_rewards:
+                if obs.task_modal_has_claimable and self._task_claim_clicks < 8:
+                    # Prefer 一键领取; if 2 clicks didn't clear row 1, tap row 1 「领取」 directly as fallback
+                    target_key = "task_modal_row1_btn" if self._task_claim_clicks in (3, 6) else "task_modal_claim_all"
+                    tx, ty = self.calibration.center_norm(target_key)
+                    sx, sy = self.driver.click_cloud_button(win, tx, ty, idempotent=False, gap_sec=0.25)
+                    self._task_claim_clicks += 1
+                    self._last_action_ts = time.time() + 0.35
+                    lbl = "第1行「领取」" if target_key == "task_modal_row1_btn" else "「一键领取」"
+                    action_executed = f"🎁 检测到可领每周/赛季任务奖励，已点击{lbl} ({sx},{sy})！"
+                    self._log_event({
+                        "ts": now, "event": "task_modal_claim", "key": target_key,
+                        "attempt": self._task_claim_clicks, "px": sx, "py": sy,
+                        "diag": self.driver.last_click_diag,
+                    })
+                else:
+                    cx, cy = self.calibration.center_norm("task_modal_close_btn")
+                    sx, sy = self.driver.click_cloud_button(win, cx, cy, idempotent=True, gap_sec=0.24)
+                    claimed_any = self._task_claim_clicks > 0
+                    self._task_claim_clicks = 0
+                    self._matches_since_task_check = 0
+                    self._last_task_check_ts = now
+                    self._task_check_cooldown_until = now + (25.0 if claimed_any else 120.0)
+                    self._last_action_ts = time.time()
+                    action_executed = (
+                        f"🎁 每周/赛季奖励已领取完毕，关闭「任务清单」返回大厅 ({sx},{sy})"
+                        if claimed_any
+                        else f"「任务清单」暂无可领奖励，已关闭返回大厅 ({sx},{sy})"
+                    )
+                    self._log_event({
+                        "ts": now, "event": "task_modal_close", "claimed_any": claimed_any,
+                        "px": sx, "py": sy, "diag": self.driver.last_click_diag,
+                    })
+
+        # ---------------- PHASE 1: LOBBY (按余额自动换场 + 自动巡检每周奖励 + 确认黄框 -> 再点匹配!) ----------------
         elif obs.phase == GamePhase.LOBBY:
             self._ready_retry_count = 0
             # Bankroll-based automatic room promotion / demotion (strictly in LOBBY between matches!)
@@ -630,6 +1056,7 @@ class AuctionBotController:
                     prev_room = self.cfg.room
                     self.cfg.room = desired_room
                     self.cfg.hard_max_bid_cap = ROOM_DEFAULT_BID_CAPS.get(desired_room, self.cfg.hard_max_bid_cap)
+                    self.cfg.save_user_config()
                     self._room_select_attempts = 0
                     action_executed = (
                         f"💰 余额 {obs.my_balance:,} 达标！自动换场：{prev_room} → {desired_room} "
@@ -641,7 +1068,27 @@ class AuctionBotController:
                         "balance": obs.my_balance, "new_bid_cap": self.cfg.hard_max_bid_cap,
                     })
 
-            if can_act and self.cfg.auto_requeue:
+            # Strictly trigger 「拍卖任务」 ONLY when the calibrated red triangle badge is visible (0.00% vs 18.23%)!
+            task_badge_hit = bool(obs.lobby_task_badge and now >= self._task_check_cooldown_until)
+            if can_act and self.cfg.auto_claim_rewards and task_badge_hit:
+                tx, ty = self.calibration.center_norm("lobby_task_btn")
+                # Single crisp tap (avoid double-tap where tap 2 clicks outside the modal and dismisses it!)
+                sx, sy = self.driver.click_cloud_button(win, tx, ty, idempotent=False, gap_sec=0.25)
+                self._task_claim_clicks = 0
+                self._task_open_attempts += 1
+                self._last_task_check_ts = now
+                if self._task_open_attempts >= 2:
+                    self._task_check_cooldown_until = now + 90.0
+                    self._task_open_attempts = 0
+                self._last_action_ts = time.time() + 0.65
+                action_executed = f"🎁 检测到「拍卖任务」红点，自动打开领取每周奖励 ({sx},{sy})"
+                self._log_event({
+                    "ts": now, "event": "open_lobby_tasks",
+                    "reason": "badge",
+                    "attempt": self._task_open_attempts,
+                    "px": sx, "py": sy, "diag": self.driver.last_click_diag,
+                })
+            elif can_act and self.cfg.auto_requeue:
                 room_key = {"大众场": "lobby_public_btn", "新贵场": "lobby_rising_btn", "富豪场": "lobby_high_btn"}.get(
                     self.cfg.room, "lobby_public_btn"
                 )
@@ -655,6 +1102,7 @@ class AuctionBotController:
                         fallback_room = "新贵场" if failed_room == "富豪场" else "大众场"
                         self.cfg.room = fallback_room
                         self.cfg.hard_max_bid_cap = ROOM_DEFAULT_BID_CAPS.get(fallback_room, 800_000)
+                        self.cfg.save_user_config()
                         self._room_select_attempts = 0
                         self._room_upgrade_backoff_until = now + 1800.0
                         action_executed = f"⚠ 无法选中「{failed_room}」(可能未解锁/余额门槛不足)，已回退至「{fallback_room}」(30分钟后再试)"
@@ -680,7 +1128,19 @@ class AuctionBotController:
                     mx, my = self.calibration.center_norm("match_ready_btn")
                     # Confirmed yellow border on target room! Wake on room card -> 0.35s -> single tap 匹配!
                     self.driver.click_cloud_button(win, mx, my, idempotent=False, wake_norm=(rx, ry), gap_sec=0.35)
+                    live_lobby_bal = obs.my_balance
+                    prev_start_bal = self._match_start_balance
                     self.reset_match()
+                    self._lobby_match_clicked = True
+                    if prev_start_bal is not None and live_lobby_bal is not None and live_lobby_bal < prev_start_bal:
+                        drop = prev_start_bal - live_lobby_bal
+                        if drop in known_entry_fees:
+                            # Entry fee already deducted before second match click -> keep true pre-fee balance!
+                            self._match_start_balance = prev_start_bal
+                        else:
+                            self._match_start_balance = live_lobby_bal
+                    elif live_lobby_bal is not None and live_lobby_bal > 0:
+                        self._match_start_balance = live_lobby_bal
                     self._last_action_ts = time.time() + 4.5
                     action_executed = f"大厅已确认选中「{self.cfg.room}」并点击匹配！"
                     self._log_event({
@@ -690,9 +1150,11 @@ class AuctionBotController:
 
         # ---------------- PHASE 2: PERSONAL CLUE (线索购买 -> 买完/跳过并确保点出「继续」绿勾!) ----------------
         elif obs.phase == GamePhase.PERSONAL_CLUE and val_res is not None:
+            room_ef = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"]).entry_fee
+            clue_spent_only = max(0, self.sunk_cost - room_ef)
             if obs.clue_candidates:
                 clue_dec = self.clue_engine.choose_personal_clue(
-                    obs.clue_candidates, state, val_res, balance, clue_spent_so_far=self.sunk_cost
+                    obs.clue_candidates, state, val_res, balance, clue_spent_so_far=clue_spent_only
                 )
             if can_act and not obs.my_ready_checked:
                 buy_tries = self._personal_buy_attempts.get(obs.round_num, 0)
@@ -792,6 +1254,8 @@ class AuctionBotController:
 
         # ---------------- PHASE 4: RARE CLUE AUCTION (线索拍卖 -> 唤醒面板+精准单点「竞价」不连点!) ----------------
         elif obs.phase == GamePhase.RARE_CLUE_AUCTION and val_res is not None and obs.clue_candidates:
+            room_ef = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"]).entry_fee
+            clue_spent_only = max(0, self.sunk_cost - room_ef)
             clue_dec = self.clue_engine.decide_rare_clue_auction(
                 obs.clue_candidates,
                 state,
@@ -799,15 +1263,17 @@ class AuctionBotController:
                 balance,
                 seconds_left=obs.seconds_left,
                 currently_leading_index=obs.leading_rare_clue_index,
-                clue_spent_so_far=self.sunk_cost,
+                clue_spent_so_far=clue_spent_only,
             )
-            if can_act and clue_dec.action in ("BID", "WAIT_BLITZ_3S") and clue_dec.target_index is not None:
+            rare_cd = 0.65 if obs.seconds_left <= 5.5 else self.cfg.action_cooldown_sec
+            rare_can_act = self.cfg.auto_click_enabled and (now - self._last_action_ts >= rare_cd)
+            if rare_can_act and clue_dec.action in ("BID", "WAIT_BLITZ_3S") and clue_dec.target_index is not None:
                 # Always bid on the target rare clue button (NEVER click early_auction_btn during rare clue auction!)
                 btn_key = f"clue_btn_{clue_dec.target_index + 1}"
                 bx, by = self.calibration.center_norm(btn_key)
                 wx, wy = self.calibration.center_norm("neutral_wake_pt")
                 # Wake WebRTC on harmless dark header, then send EXACTLY ONE click on 「竞价」!
-                self.driver.click_cloud_button(win, bx, by, idempotent=False, wake_norm=(wx, wy), gap_sec=0.26)
+                self.driver.click_cloud_button(win, bx, by, idempotent=False, wake_norm=(wx, wy), gap_sec=0.22)
                 cand_cost = 0
                 for c in obs.clue_candidates:
                     if c.index == clue_dec.target_index:
@@ -825,10 +1291,13 @@ class AuctionBotController:
                     "cands": [(c.title, c.cost) for c in obs.clue_candidates],
                     "diag": self.driver.last_click_diag,
                 })
-                self._last_action_ts = time.time() + 0.4
+                self._last_action_ts = time.time() if obs.seconds_left <= 5.5 else (time.time() + 0.3)
 
-        # ---------------- PHASE 5: FINAL AUCTION (最终拍卖 -> 同步真实可出价次数 + 按钮双点保稳出价!) ----------------
+        # ---------------- PHASE 5: FINAL AUCTION (最终拍卖 -> 同步真实可出价次数 + 按钮限价安全出价!) ----------------
         elif obs.phase == GamePhase.FINAL_AUCTION and val_res is not None:
+            prof_bid = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"])
+            eff_inc = obs.small_bid_step if obs.small_bid_step >= 10_000 else prof_bid.min_increment
+            eff_start_bid = self._observed_start_bid or prof_bid.starting_bid
             ctx = AuctionContext(
                 current_highest_bid=obs.current_highest_bid,
                 am_i_highest_bidder=obs.am_i_highest_bidder,
@@ -836,96 +1305,279 @@ class AuctionBotController:
                 my_bids_used=self.my_bids_used,
                 sunk_cost=self.sunk_cost,
                 seconds_left=obs.seconds_left,
-                min_increment=obs.small_bid_step,
+                starting_bid=eff_start_bid,
+                min_increment=eff_inc,
                 opponent_bid_history=list(self.opponent_history),
                 early_bid_already_used=self._early_used,
                 is_final_auction=True,
                 risk_mode=self.cfg.risk_mode,
             )
             bid_dec = self.bid_engine.decide_final_bid(val_res, state, ctx)
+            self._last_b_star = int(bid_dec.max_optimal_bid)
             safe_ceiling = min(self.cfg.hard_max_bid_cap, bid_dec.max_optimal_bid)
             safe_bid = min(bid_dec.recommended_bid, safe_ceiling)
-            if can_act and not curr_bid_ocr_glitch and obs.seconds_left >= 1.2 and bid_dec.action in ("BID", "BAIT") and safe_bid > obs.current_highest_bid:
-                action_executed, submitted, sent_amount = self._execute_button_bid(win, obs, safe_bid, hard_ceiling=safe_ceiling)
-                if submitted and not obs.my_bids_used_known:
-                    self.my_bids_used += 1
-                if submitted:
-                    self._last_highest_bid = max(self._last_highest_bid, sent_amount)
-                    self._auction_highest_bid = max(self._auction_highest_bid, sent_amount)
-                    self._last_action_ts = time.time()
+            # Clutch fast-response cooldown in FINAL_AUCTION (0.40s in <=8s rally vs 1.40s normal cooldown!)
+            fa_cd = 0.40 if (not obs.am_i_highest_bidder and obs.seconds_left <= 8.0) else min(0.75, self.cfg.action_cooldown_sec)
+            fa_can_act = self.cfg.auto_click_enabled and (now - self._last_action_ts >= fa_cd)
+            if fa_can_act and not curr_bid_ocr_glitch and obs.seconds_left >= 0.8 and bid_dec.action in ("BID", "BAIT"):
+                if safe_bid <= obs.current_highest_bid:
+                    action_executed = f"⛔ 现价 {obs.current_highest_bid:,} 已逼近止损红线 {self.cfg.hard_max_bid_cap:,}（B*={bid_dec.max_optimal_bid:,}），停止跟价"
                 else:
-                    # Short retry cooldown on safe abort so normal raises still respond fast!
-                    self._last_action_ts = time.time() - self.cfg.action_cooldown_sec * 0.65
-                self._log_event({
-                    "ts": now, "event": "auto_bid" if submitted else "auto_bid_aborted",
-                    "room": self.cfg.room, "bid": sent_amount, "target_bid": safe_bid,
-                    "curr_bid": obs.current_highest_bid, "staged_bid": obs.staged_my_bid,
-                    "bids_used": self.my_bids_used, "secs": obs.seconds_left,
-                    "v_mean": round(val_res.v_mean), "b_star": bid_dec.max_optimal_bid,
-                    "god_clue": val_res.god_clue_active, "diag": self.driver.last_click_diag,
-                })
+                    action_executed, submitted, sent_amount = self._execute_button_bid(win, obs, safe_bid, hard_ceiling=safe_ceiling)
+                    if submitted and not obs.my_bids_used_known:
+                        self.my_bids_used += 1
+                    if submitted:
+                        self._last_highest_bid = max(self._last_highest_bid, sent_amount)
+                        self._auction_highest_bid = max(self._auction_highest_bid, sent_amount)
+                        self._my_bid_history.append(int(sent_amount))
+                        prev_self_fb = self._final_bid_board_best.get("1P")
+                        if prev_self_fb is None or sent_amount > int(prev_self_fb.get("bid") or 0):
+                            self._final_bid_board_best["1P"] = {
+                                "player": "1P",
+                                "is_self": True,
+                                "bid": int(sent_amount),
+                            }
+                        self._last_action_ts = time.time()
+                    else:
+                        # Short retry cooldown on safe abort so normal raises still respond fast!
+                        self._last_action_ts = time.time() - self.cfg.action_cooldown_sec * 0.65
+                    self._log_event({
+                        "ts": now, "event": "auto_bid" if submitted else "auto_bid_aborted",
+                        "room": self.cfg.room, "bid": sent_amount, "target_bid": safe_bid,
+                        "curr_bid": obs.current_highest_bid, "staged_bid": obs.staged_my_bid,
+                        "bids_used": self.my_bids_used, "secs": obs.seconds_left,
+                        "v_mean": round(val_res.v_mean), "b_star": bid_dec.max_optimal_bid,
+                        "god_clue": val_res.god_clue_active, "diag": self.driver.last_click_diag,
+                    })
 
-        # ---------------- PHASE 6: SETTLEMENT (结算 -> 缓存盒内真值与成交价 + 回大厅用精确余额差落盘!) ----------------
+        # ---------------- PHASE 6: SETTLEMENT (结算 -> 等完整开盒+4人盈亏全部读齐稳定后，再点「下一步」!) ----------------
         elif obs.phase == GamePhase.SETTLEMENT:
+            if self._settlement_first_seen_ts is None:
+                self._settlement_first_seen_ts = now
+            elapsed_settle = now - self._settlement_first_seen_ts
+
             prof_cur = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"])
-            min_sane_box = int(prof_cur.typical_value_mean * 0.25)
+            min_sane_box = int(prof_cur.typical_value_mean * 0.18)
             sane_box_val = (
                 obs.settlement_box_value
                 if (obs.settlement_box_value is not None and obs.settlement_box_value >= min_sane_box)
                 else None
             )
-            box_still_counting = False
+
+            # Always accumulate best-known settlement fields
+            if obs.settlement_won is not None:
+                self._last_settlement_won = bool(obs.settlement_won)
+            if obs.settlement_winner_name:
+                self._last_settlement_winner_name = obs.settlement_winner_name
+            if obs.settlement_winner_cost is not None:
+                self._last_settlement_winner_cost = obs.settlement_winner_cost
             if sane_box_val is not None:
-                if self._prev_settlement_box_sample != sane_box_val:
-                    # Wait 1 poll (~0.35s) for count-up animation (e.g. 156,000 -> 399,950) to settle!
-                    box_still_counting = True
-                    self._prev_settlement_box_sample = sane_box_val
                 self._last_settlement_box_value = max(self._last_settlement_box_value or 0, sane_box_val)
-                if obs.settlement_winner_cost is not None:
-                    self._last_settlement_winner_cost = obs.settlement_winner_cost
-                if obs.settlement_won is not None:
-                    self._last_settlement_won = bool(obs.settlement_won)
-                if not box_still_counting and self._settlement_logged_val != self._last_settlement_box_value:
+            if obs.settlement_winner_profit is not None and (sane_box_val is not None or obs.settlement_complete):
+                self._last_settlement_winner_profit = obs.settlement_winner_profit
+            if obs.settlement_my_profit is not None and obs.settlement_complete:
+                self._last_settlement_my_profit = obs.settlement_my_profit
+            if obs.settlement_others:
+                new_parsed = sum(1 for o in obs.settlement_others if o.get("profit") is not None)
+                old_parsed = sum(1 for o in self._last_settlement_others if o.get("profit") is not None)
+                if new_parsed >= old_parsed:
+                    self._last_settlement_others = list(obs.settlement_others)
+
+            # Check whether full settlement screen (final box_value + winner_profit + 1P/2P/3P profits) is stable!
+            if obs.settlement_complete and sane_box_val is not None:
+                if self._prev_settlement_box_sample == sane_box_val:
+                    self._settlement_stable_polls += 1
+                else:
+                    self._prev_settlement_box_sample = sane_box_val
+                    self._settlement_stable_polls = 0
+                if self._settlement_stable_polls >= 1:
+                    self._settlement_complete_captured = True
+                    if not self._saved_settlement_shot:
+                        try:
+                            sdir = os.path.join(os.path.dirname(self.log_path), "live_debug")
+                            os.makedirs(sdir, exist_ok=True)
+                            img.save(os.path.join(sdir, "last_settlement.png"))
+                            self._pending_settlement_img = img.copy()
+                            self._saved_settlement_shot = True
+                        except Exception:
+                            pass
+                    if self._settlement_logged_val != self._last_settlement_box_value:
+                        self._log_event({
+                            "ts": now, "event": "settlement", "room": self.cfg.room,
+                            "won": self._last_settlement_won,
+                            "winner_name": self._last_settlement_winner_name,
+                            "actual_box_value": self._last_settlement_box_value,
+                            "winner_cost": self._last_settlement_winner_cost,
+                            "winner_profit": self._last_settlement_winner_profit,
+                            "my_profit": self._last_settlement_my_profit,
+                            "others": self._last_settlement_others,
+                            "model_v_mean": self._last_v_mean,
+                            "model_b_star": self._last_b_star,
+                            "sunk_cost": self.sunk_cost,
+                        })
+                        self._settlement_logged_val = self._last_settlement_box_value
+
+            if can_act:
+                if self._settlement_complete_captured:
+                    nx, ny = self.calibration.center_norm("settlement_next_btn")
+                    self.driver.click_cloud_button(win, nx, ny, idempotent=True, gap_sec=0.28)
+                    tag = "🏆 获拍" if self._last_settlement_won else "未拍"
+                    action_executed = (
+                        f"📊 结算全量信息已采集 ({tag} | 真值 {self._last_settlement_box_value or 0:,} / "
+                        f"估价 {self._last_v_mean or 0:,} | 获拍花费 {self._last_settlement_winner_cost or 0:,})，点击「下一步」！"
+                    )
                     self._log_event({
-                        "ts": now, "event": "settlement", "room": self.cfg.room,
-                        "won": obs.settlement_won, "actual_box_value": self._last_settlement_box_value,
-                        "winner_cost": obs.settlement_winner_cost, "my_profit": obs.settlement_my_profit,
-                        "sunk_cost": self.sunk_cost,
+                        "ts": now, "event": "settlement_next", "complete": True,
+                        "won": self._last_settlement_won, "winner_name": self._last_settlement_winner_name,
+                        "box_val": self._last_settlement_box_value,
+                        "wcost": self._last_settlement_winner_cost,
+                        "wprofit": self._last_settlement_winner_profit,
+                        "my_profit": self._last_settlement_my_profit,
+                        "others": self._last_settlement_others,
+                        "diag": self.driver.last_click_diag,
                     })
-                    self._settlement_logged_val = self._last_settlement_box_value
-            if can_act and not box_still_counting:
-                if obs.settlement_animating or (sane_box_val is None and obs.settlement_winner_cost is None):
-                    # Single tap (wake on header -> skip hint) so we fast-forward animation WITHOUT skipping the result!
-                    sx, sy = self.calibration.center_norm("settlement_skip_hint")
-                    self.driver.click_cloud_button(win, sx, sy, idempotent=False, wake_norm=(0.25, 0.25), gap_sec=0.22)
-                    action_executed = "结算开盒动画中，已自动跳过动画并等待读取完整收益..."
+                    self._last_action_ts = time.time()
+                elif not self._settlement_skip_clicked and elapsed_settle >= 0.65:
+                    # Single safe tap INSIDE the modal's unboxing grid (never outside blank space!) to fast-forward
+                    # item reveal without any risk of accidentally closing the settlement modal!
+                    self.driver.click_norm(win, 0.62, 0.50)
+                    self._settlement_skip_clicked = True
+                    action_executed = "结算开盒动画中，加速展示并等待读取完整真值与 4 人收益..."
                     self._log_event({
                         "ts": now, "event": "settlement_skip_anim",
                         "diag": self.driver.last_click_diag,
                     })
-                    self._last_action_ts = time.time() - 0.5
-                else:
+                    self._last_action_ts = time.time() - 0.65
+                elif elapsed_settle >= 10.0:
+                    # Safety timeout so overnight farming never stalls on non-standard / OCR-edge lobbies
+                    if not self._saved_settlement_shot:
+                        try:
+                            sdir = os.path.join(os.path.dirname(self.log_path), "live_debug")
+                            os.makedirs(sdir, exist_ok=True)
+                            img.save(os.path.join(sdir, "last_settlement.png"))
+                            self._pending_settlement_img = img.copy()
+                            self._saved_settlement_shot = True
+                        except Exception:
+                            pass
                     nx, ny = self.calibration.center_norm("settlement_next_btn")
                     self.driver.click_cloud_button(win, nx, ny, idempotent=True, gap_sec=0.28)
-                    tag = "🏆 获拍" if obs.settlement_won else "未拍"
-                    action_executed = f"结算完成 ({tag} | 盲盒 {obs.settlement_box_value or 0:,})，已点「下一步」！"
+                    tag = "🏆 获拍" if self._last_settlement_won else "未拍"
+                    action_executed = f"结算等待超时兜底 ({tag} | 真值 {self._last_settlement_box_value or 0:,})，已点「下一步」！"
                     self._log_event({
-                        "ts": now, "event": "settlement_next",
-                        "won": obs.settlement_won, "box_val": obs.settlement_box_value,
-                        "wcost": obs.settlement_winner_cost,
-                        "my_profit": obs.settlement_my_profit, "diag": self.driver.last_click_diag,
+                        "ts": now, "event": "settlement_next", "complete": False, "timeout": True,
+                        "won": self._last_settlement_won, "box_val": self._last_settlement_box_value,
+                        "wcost": self._last_settlement_winner_cost, "others": self._last_settlement_others,
+                        "diag": self.driver.last_click_diag,
                     })
                     self._last_action_ts = time.time()
+                else:
+                    action_executed = "⏳ 正在等待结算页完整展示（盲盒真值 + 4 人盈亏），读齐后再点「下一步」..."
 
-        # ---------------- PHASE 7: WAREHOUSE MODAL (获拍后「放入研究站仓库」弹窗 -> 双点「下一步」转化硬币!) ----------------
+        # ---------------- PHASE 7: WAREHOUSE MODAL (获拍后「放入研究站仓库」-> 自动勾选未收录红品 + 下一步!) ----------------
         elif obs.phase == GamePhase.WAREHOUSE_MODAL:
+            if not self._saw_warehouse_modal:
+                try:
+                    wdir = os.path.join(os.path.dirname(self.log_path), "live_debug")
+                    os.makedirs(wdir, exist_ok=True)
+                    img.save(os.path.join(wdir, f"warehouse_{int(now)}.png"))
+                    img.save(os.path.join(wdir, "last_warehouse_modal.png"))
+                    # Cap retained warehouse debug screenshots at 25 (~85 MB max) for long unattended runs
+                    wh_files = sorted(
+                        (f for f in os.listdir(wdir) if f.startswith("warehouse_") and f.endswith(".png")),
+                    )
+                    for old_f in wh_files[:-25]:
+                        try:
+                            os.remove(os.path.join(wdir, old_f))
+                        except OSError:
+                            pass
+                except Exception:
+                    pass
             self._saw_warehouse_modal = True
             if can_act:
+                selected_labels: List[str] = []
+                skipped_budget: List[str] = []
+                if self.cfg.auto_keep_red_collection and not self._warehouse_red_checked:
+                    self._warehouse_red_checked = True
+                    try:
+                        picks = self.red_collection.scan_warehouse_modal(img)
+                    except Exception:
+                        picks = []
+                    if picks:
+                        # Reserve enough coins so keeping the red collectible NEVER drops us out of our current room!
+                        reserve_map = {
+                            "大众场": 400_000,
+                            "新贵场": int(self.cfg.rising_downgrade_balance),
+                            "富豪场": int(self.cfg.high_downgrade_balance),
+                        }
+                        min_reserve = reserve_map.get(self.cfg.room, 400_000)
+                        avail = int(self._latest_balance or self.cfg.default_balance)
+                        kept_cost = 0
+                        # Wake canvas once on the modal's dark header bar (never outside the panel)
+                        self.driver.click_norm(win, 0.50, 0.355)
+                        time.sleep(0.14)
+                        for pk in picks:
+                            est_c = int(pk.verdict.est_price or 1_500_000)
+                            if avail - kept_cost - est_c >= min_reserve:
+                                sx, sy = self.driver.click_norm(win, pk.cx_norm, pk.cy_norm)
+                                time.sleep(0.24)
+                                kept_cost += est_c
+                                selected_labels.append(pk.verdict.label)
+                                self._kept_red_items.append({
+                                    "label": pk.verdict.label,
+                                    "slot": pk.verdict.slot,
+                                    "catalog_id": pk.verdict.catalog_id,
+                                    "est_price": est_c,
+                                    "ts": round(now, 1),
+                                })
+                                self.red_collection.mark_collected(
+                                    slot=pk.verdict.slot,
+                                    catalog_id=pk.verdict.catalog_id,
+                                    color_crop=pk.crop_rgb,
+                                    label=pk.verdict.label,
+                                    est_price=est_c,
+                                    room=self.cfg.room,
+                                )
+                                self._log_event({
+                                    "ts": now, "event": "warehouse_select_red",
+                                    "label": pk.verdict.label, "slot": pk.verdict.slot,
+                                    "catalog_id": pk.verdict.catalog_id, "conf": pk.verdict.confidence,
+                                    "est_price": est_c, "avail_before": avail, "reserve": min_reserve,
+                                    "px": sx, "py": sy, "diag": self.driver.last_click_diag,
+                                })
+                            else:
+                                skipped_budget.append(f"{pk.verdict.label}(需留>{min_reserve//10000}w)")
+                    if selected_labels:
+                        # Pause 0.4s so selection registers before clicking 「下一步」 on next poll!
+                        self._last_action_ts = time.time() - self.cfg.action_cooldown_sec * 0.55
+                        action_executed = f"💎 发现未收录红品并已自动勾选发仓：{', '.join(selected_labels)}！"
+                        # Do NOT click warehouse_next_btn on the exact same tick; next tick confirms 「下一步」
+                        self._save_debug_atomic(img, win, obs, now, action_executed=action_executed)
+                        snap = BotSnapshot(
+                            timestamp=now, window_found=True,
+                            window_title=f"{win.title} ({win.width}×{win.height})",
+                            phase=obs.phase, round_num=obs.round_num, seconds_left=obs.seconds_left,
+                            observation=obs, status_message=action_executed, action_executed=action_executed,
+                            total_clues_accumulated=len(self.accumulated_clues),
+                            accumulated_clue_texts=[c.raw_text for c in self.accumulated_clues],
+                            my_bids_used=self.my_bids_used, sunk_cost=self.sunk_cost,
+                            latest_balance=self._latest_balance,
+                            match_results_version=self._results_version,
+                            active_room=self.cfg.room,
+                            active_bid_cap=self.cfg.hard_max_bid_cap,
+                        )
+                        if self.on_update:
+                            self.on_update(snap)
+                        return snap
+
                 wx, wy = self.calibration.center_norm("warehouse_next_btn")
                 self.driver.click_cloud_button(win, wx, wy, idempotent=True, gap_sec=0.28)
-                action_executed = "🏆 获拍后「研究站仓库转化」弹窗，已自动点击「下一步」回大厅！"
+                if skipped_budget:
+                    action_executed = f"🏆 仓库弹窗：因余额保留底线跳过红品 {', '.join(skipped_budget)}，已点「下一步」转化硬币！"
+                else:
+                    action_executed = "🏆 获拍后「研究站仓库转化」弹窗，已自动点击「下一步」回大厅！"
                 self._log_event({
                     "ts": now, "event": "warehouse_next",
+                    "skipped_budget": skipped_budget,
                     "diag": self.driver.last_click_diag,
                 })
                 self._last_action_ts = time.time()

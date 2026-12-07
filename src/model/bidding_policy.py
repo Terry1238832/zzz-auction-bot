@@ -109,7 +109,7 @@ class BiddingPolicyEngine:
 
         # Adjust required safety margin based on risk mode, uncertainty & Early-Auction Winner's Curse!
         profile = ROOM_PROFILES.get(state.room, ROOM_PROFILES["富豪场"])
-        margin_mult = {"conservative": 1.65, "balanced": 1.0, "aggressive": 0.55}.get(ctx.risk_mode, 1.0)
+        margin_mult = {"conservative": 1.65, "balanced": 1.0, "aggressive": 0.20}.get(ctx.risk_mode, 1.0)
         # Precision-adaptive margin:
         # When we hold the God-Tier clue or low uncertainty (<12%), V is tightly known ->
         # we can safely bid right up to ~95-97% of E[V] to capture profitable wins from uncertain opponents!
@@ -131,17 +131,17 @@ class BiddingPolicyEngine:
         elif u_eff > 0.20:
             dyn_margin_pct *= 1.40
 
-        # Extra Winner's Curse shading ONLY on genuine Round 1-2 Early Auction without God Clue!
-        if ctx.is_final_auction and state.round_num <= 2 and not val.god_clue_active:
+        # Extra Winner's Curse shading ONLY on genuine Round 1-2 Early Auction without God Clue (skipped in aggressive mode)!
+        if ctx.is_final_auction and state.round_num <= 2 and not val.god_clue_active and ctx.risk_mode != "aggressive":
             dyn_margin_pct *= 1.35
             warnings.append("早期爆灯进入最终拍卖，盘面信息不足，已自动启用防赢家诅咒折价保护！")
 
         # Extra caution if importance sampling had to anneal (low ESS) without God Clue!
-        if not val.god_clue_active and val.effective_sample_size < 100.0:
+        if not val.god_clue_active and val.effective_sample_size < 100.0 and ctx.risk_mode != "aggressive":
             dyn_margin_pct *= 1.30
 
-        required_margin = max(profile.starting_bid * 0.15, val.v_mean * dyn_margin_pct)
-        p_pos_floor = 0.65 if ctx.risk_mode == "balanced" else (0.72 if ctx.risk_mode == "conservative" else 0.52)
+        required_margin = max(profile.starting_bid * (0.05 if ctx.risk_mode == "aggressive" else 0.15), val.v_mean * dyn_margin_pct)
+        p_pos_floor = 0.65 if ctx.risk_mode == "balanced" else (0.72 if ctx.risk_mode == "conservative" else 0.38)
 
         # Winner's Curse / Opponent Signal adjustment:
         # Check if multiple sharp opponents (Miyabi/Shunguang/Remielle) are aggressively contesting
@@ -180,6 +180,10 @@ class BiddingPolicyEngine:
         elif ctx.risk_mode == "balanced" and not val.god_clue_active:
             if ctx.is_final_auction and state.round_num <= 2:
                 b_star = min(b_star, max(ui_safe_floor, min(val.quantiles["p35"] * 0.95, val.v_mean * 0.78)))
+            elif val.uncertainty_ratio > 0.24 and profile.min_increment >= 0.08 * profile.typical_value_mean:
+                # High-step high-variance rooms (新贵场 13.5% step / 富豪场 9.8% step):
+                # large discrete increments + right-skewed Z tails amplify Winner's Curse when u > 24%.
+                b_star = min(b_star, max(ui_safe_floor, min(val.quantiles["p25"] * 1.00, val.v_mean * 0.80)))
             else:
                 b_star = min(b_star, max(ui_safe_floor, min(val.quantiles["p35"] * 1.00, val.v_mean * 0.85)))
 
@@ -366,10 +370,11 @@ class BiddingPolicyEngine:
                 for o in state.opponent_bidders
             )
             is_generic_live_lobby = bool(state.opponent_bidders) and all(o == "通用" for o in state.opponent_bidders)
-            # Keep opening bait strictly lowball (never jump straight to 200k-260k in 大众场 and self-inflate the auction!)
+            # Snap strictly onto legal server grid: start_bid + k * min_inc (critical for 富豪场 600k + 500k*k!)
             bait_hard_cap = min(start_bid + 2 * min_inc, int(profile.typical_value_mean * 0.48))
-            safe_bait = int(min(b_star * 0.55, val.quantiles["p10"] * 0.72, bait_hard_cap))
-            safe_bait = max(start_bid, (safe_bait // max(1, min_inc)) * min_inc)
+            raw_bait = int(min(b_star * 0.55, val.quantiles["p10"] * 0.72, bait_hard_cap))
+            k_steps = max(0, (raw_bait - start_bid) // max(1, min_inc))
+            safe_bait = start_bid + k_steps * max(1, min_inc)
             if (has_gambler or is_generic_live_lobby) and safe_bait <= b_star * 0.68 and safe_bait <= val.quantiles["p10"] * 0.85 and safe_bait <= bait_hard_cap and safe_bait >= start_bid and bids_left >= 4:
                 return BidDecision(
                     action="BAIT",

@@ -39,11 +39,24 @@
 ## 快速开始
 
 ### 环境要求
-- Windows 10 / 11
-- Python 3.10+（推荐 Python 3.11）
-- 支持 **云·绝区零 (`Zenless Zone Zero Cloud.exe`)** 及本地绝区零 PC 端（16:9 窗口模式或全屏均可，归一化坐标自适应缩放）
+- Windows 10 / 11 **或** macOS（Apple Silicon / Intel，支持 App Store 版 **云·绝区零 `CloudGame.app`**、PlayCover 与浏览器云游戏）
+- Python 3.10+（推荐 Python 3.11，含 `tkinter`）
+- 支持 **云·绝区零 (`Zenless Zone Zero Cloud.exe` / `CloudGame.app`)** 及本地绝区零 PC 端（默认 16:9 归一化坐标自适应缩放；macOS iPad 版如为 16:10 可直接使用内置 `UI 校准`）
 
-### 1. 安装依赖
+### macOS 一键安装与启动
+```bash
+git clone https://github.com/Terry1238832/zzz-auction-bot.git
+cd zzz-auction-bot
+chmod +x scripts/install_macos_app.sh start_bot_mac.command start_bot_supervisor_mac.command
+./scripts/install_macos_app.sh
+```
+- 安装完成后可直接从 `/Applications/ZZZ Auction Bot.app`（显示名：**绝区零拍卖助手**）或 Spotlight 启动，也可双击 `start_bot_mac.command`（挂机守护：`start_bot_supervisor_mac.command`）。
+- 首次全自动托管需在 macOS「系统设置 → 隐私与安全性」中授予 **屏幕录制**（用于离线 OCR 识图）与 **辅助功能**（用于 `CGEvent` 防吞点击），可在终端右上角直接点击状态徽标一键跳转授权。
+- 笔记本默认媒体键模式下可使用 `Fn+F8` / `Fn+F9` 暂停恢复、`Fn+F10` 急停。
+- 环境自检：`.venv/bin/python main.py --check`
+
+### Windows 安装与启动
+#### 1. 安装依赖
 ```powershell
 git clone https://github.com/Terry1238832/zzz-auction-bot.git
 cd zzz-auction-bot

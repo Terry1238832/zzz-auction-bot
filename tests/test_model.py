@@ -157,6 +157,19 @@ def test_clue_parser_rejects_visual_reveals_and_classifies_questions():
     c_ocr = parse_clue_text("所有A极藏品的平均单件价值为25,625。")
     assert c_ocr is not None and c_ocr.clue_type == ClueType.RARITY_AVG_VALUE and c_ocr.rarity == "A" and c_ocr.value == 25625.0
 
+    # CloudGame OCR comma->dot glitch ('3,840.000' -> 3,840,000, '1.250,000' -> 1,250,000, '48.500' -> 48,500)
+    c_dot1 = parse_clue_text("收纪念类藏品的总价值为3,840.000。")
+    assert c_dot1 is not None and c_dot1.clue_type == ClueType.CATEGORY_TOTAL_VALUE and c_dot1.category == "收藏纪念" and c_dot1.value == 3_840_000.0
+    c_dot2 = parse_clue_text("所有S级藏品的总价值为1.250,000。")
+    assert c_dot2 is not None and c_dot2.clue_type == ClueType.RARITY_TOTAL_VALUE and c_dot2.rarity == "S" and c_dot2.value == 1_250_000.0
+    c_dot3 = parse_clue_text("所有藏品占据单格的平均价值为48.500。")
+    assert c_dot3 is not None and c_dot3.clue_type == ClueType.AVG_VALUE_PER_TILE and c_dot3.value == 48_500.0
+
+    # Regression for live #192 bug: "所有A级藏品的总数量为13件" OCR-mangled as "所有我藏品的总数量为13件"
+    # MUST NOT parse as TOTAL_ITEMS=13 (which crushed a 7.3M box down to 2.06M)!
+    assert parse_clue_text("所有我藏品的总数量为13件。") is None
+    assert parse_clue_text("所有我藏品的总占格数为27格。") is None
+
     # Question classifier extracts exact hints from '?' templates
     t1, cat1, rar1 = classify_clue_question("所有Z级藏品的总价值为？")
     assert t1 == ClueType.RARITY_TOTAL_VALUE and rar1 == "Z" and cat1 is None
@@ -201,7 +214,7 @@ def test_partial_board_bottom_row_never_caps_total_tiles():
 
 
 def test_room_priors_aligned_and_god_clue_preserves_ess(catalog: CatalogDB):
-    for rname, lo, hi in [("大众场", 240_000, 295_000), ("新贵场", 1_650_000, 2_100_000), ("富豪场", 7_800_000, 9_500_000)]:
+    for rname, lo, hi in [("大众场", 240_000, 295_000), ("新贵场", 1_650_000, 2_100_000), ("富豪场", 5_100_000, 6_300_000)]:
         prof = ROOM_PROFILES[rname]
         exp_item = 0.0
         for r, rw in prof.rarity_weights.items():
@@ -255,3 +268,38 @@ def test_zero_bid_leader_and_round4_vs_early_blitz(catalog: CatalogDB):
         AuctionContext(current_highest_bid=200_000, am_i_highest_bidder=False, my_balance=1_500_000, my_bids_used=0, sunk_cost=0, seconds_left=8.0, min_increment=20_000),
     )
     assert b4 > b1, f"Round 4 B* ({b4}) should exceed Round 1 early-blitz B* ({b1})"
+
+
+def test_god_clue_per_tile_junjia_and_fuhao_rare_bid(catalog: CatalogDB):
+    # Live ZZZ 3.4 phrasing & common OCR typos for God Clue ("所有藏品占每格的均价为?")
+    for q in (
+        "所有藏品占每格的均价为?",
+        "所有藏品占每格的均价为？",
+        "所有藏品占每隔的均价为?",
+        "所有藏品每格均价为?",
+        "所有藏品占格的均价为?",
+    ):
+        ct, cat, rar = classify_clue_question(q)
+        assert ct == ClueType.AVG_VALUE_PER_TILE and cat is None and rar is None, f"Failed on {q}: {(ct, cat, rar)}"
+
+    cl = parse_clue_text("所有藏品占每格的均价为62,500。")
+    assert cl is not None and cl.clue_type == ClueType.AVG_VALUE_PER_TILE and cl.value == 62500.0
+    cl_typo = parse_clue_text("所有藏品占每隔的均价为58.400。")
+    assert cl_typo is not None and cl_typo.clue_type == ClueType.AVG_VALUE_PER_TILE and cl_typo.value == 58400.0
+
+    # Must NOT misfire on rarity/category-specific per-item average
+    ct_cat, cat_c, _ = classify_clue_question("收藏纪念类藏品的平均单件价值为？")
+    assert ct_cat == ClueType.CATEGORY_AVG_VALUE and cat_c == "收藏纪念"
+
+    # In 富豪场, ClueStrategyEngine MUST aggressively bid on God Clue up to >=200k when clue_spent_so_far=0
+    eng_v = ValuationEngine(catalog, n_particles=1000, seed=11)
+    st = BoardState(room="富豪场", round_num=2)
+    val = eng_v.evaluate(st)
+    cs = ClueStrategyEngine()
+    cands = [
+        ClueCandidate(0, "所有B级藏品的总数量为?件。", 20_000),
+        ClueCandidate(1, "所有藏品占每格的均价为？", 80_000, clue_type_hint=ClueType.AVG_VALUE_PER_TILE),
+        ClueCandidate(2, "随机显示1件藏品的轮廓。", 20_000),
+    ]
+    dec = cs.decide_rare_clue_auction(cands, st, val, available_balance=15_000_000, seconds_left=12.0, clue_spent_so_far=0)
+    assert dec.action == "BID" and dec.target_index == 1 and dec.max_bid >= 150_000, f"Unexpected rare dec: {dec}"

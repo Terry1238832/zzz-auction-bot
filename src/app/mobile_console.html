@@ -1,0 +1,3479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080A0F">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>PHAETHON · 绝区零拍卖战况</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+:root{
+  --bg:#080A0F;
+  --bg-soft:#0C1018;
+  --surf:#0F141F;
+  --surf-2:#151C2B;
+  --surf-3:#1B2436;
+  --line:rgba(255,255,255,.08);
+  --line-2:rgba(255,255,255,.14);
+  --ink:#F1F5F9;
+  --ink-2:#B0BDD0;
+  --ink-3:#8595AE;
+  --volt:#D4FF00;
+  --volt-dim:rgba(212,255,0,.12);
+  --volt-ring:rgba(212,255,0,.38);
+  --cyan:#38BDF8;
+  --cyan-dim:rgba(56,189,248,.13);
+  --green:#22C55E;
+  --green-dim:rgba(34,197,94,.13);
+  --red:#F43F5E;
+  --red-dim:rgba(244,63,94,.14);
+  --amber:#F59E0B;
+  --amber-dim:rgba(245,158,11,.14);
+  --purple:#A855F7;
+  --r-sm:8px;
+  --r-md:12px;
+  --r-lg:16px;
+  --rail-w:216px;
+  --tab-h:62px;
+  --top-h:54px;
+  --safe-b:env(safe-area-inset-bottom,0px);
+  --safe-t:env(safe-area-inset-top,0px);
+  --font:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro Display","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:"SF Mono","Menlo","JetBrains Mono","Cascadia Code",ui-monospace,monospace;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body{
+  background-image:radial-gradient(900px 420px at 80% -120px,rgba(212,255,0,.045),transparent 60%),
+                   radial-gradient(700px 380px at 10% -140px,rgba(56,189,248,.04),transparent 60%);
+  background-attachment:fixed;
+  min-height:100dvh;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0}
+a{color:inherit;text-decoration:none}
+.tnum{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.pos{color:var(--green)}
+.neg{color:var(--red)}
+.mut{color:var(--ink-2)}
+.dim{color:var(--ink-3)}
+.volt{color:var(--volt)}
+.cyan{color:var(--cyan)}
+.amber{color:var(--amber)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+[hidden]{display:none!important}
+
+/* Shell Layout */
+.shell{display:flex;min-height:100dvh;width:100%;max-width:100vw;overflow-x:clip}
+.rail{display:none}
+.main-col{flex:1;min-width:0;display:flex;flex-direction:column;padding-bottom:calc(var(--tab-h) + var(--safe-b) + 16px)}
+
+/* Topbar */
+.topbar{
+  position:sticky;top:0;z-index:40;
+  height:calc(var(--top-h) + var(--safe-t));
+  padding:var(--safe-t) 16px 0;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  background:rgba(8,10,15,.82);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border-bottom:1px solid var(--line);
+}
+.brand-row{display:flex;align-items:center;gap:10px;min-width:0}
+.brand-mark{
+  width:28px;height:28px;border-radius:8px;flex-shrink:0;
+  background:var(--volt);color:#080A0F;
+  display:grid;place-items:center;
+}
+.brand-name{font-weight:700;font-size:15px;letter-spacing:.04em;white-space:nowrap}
+.state-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  height:26px;padding:0 10px;border-radius:999px;
+  font-size:12px;font-weight:600;white-space:nowrap;
+  background:var(--surf-2);border:1px solid var(--line);color:var(--ink-2);
+}
+.state-pill .dot{width:7px;height:7px;border-radius:50%;background:var(--ink-3);flex-shrink:0}
+.state-pill.is-auto{background:var(--volt-dim);border-color:var(--volt-ring);color:var(--volt)}
+.state-pill.is-auto .dot{background:var(--volt);box-shadow:0 0 0 0 rgba(212,255,0,.6);animation:pulseDot 2s infinite}
+.state-pill.is-watch{background:var(--cyan-dim);border-color:rgba(56,189,248,.35);color:var(--cyan)}
+.state-pill.is-watch .dot{background:var(--cyan)}
+.state-pill.is-off{background:var(--amber-dim);border-color:rgba(245,158,11,.35);color:var(--amber)}
+.state-pill.is-off .dot{background:var(--amber)}
+@keyframes pulseDot{
+  0%{box-shadow:0 0 0 0 rgba(212,255,0,.55)}
+  70%{box-shadow:0 0 0 6px rgba(212,255,0,0)}
+  100%{box-shadow:0 0 0 0 rgba(212,255,0,0)}
+}
+.top-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.top-btn{
+  display:inline-flex;align-items:center;gap:5px;
+  height:32px;padding:0 12px;border-radius:999px;
+  font-size:12px;font-weight:600;white-space:nowrap;
+  background:var(--surf-2);border:1px solid var(--line-2);color:var(--ink);
+  transition:background .15s,border-color .15s,transform .1s;
+}
+.top-btn:active{transform:scale(.97)}
+.top-btn.primary{background:var(--volt);border-color:var(--volt);color:#080A0F}
+.top-btn.danger{background:var(--red-dim);border-color:rgba(244,63,94,.4);color:#FDA4AF}
+.top-btn.ghost{background:transparent;border-color:var(--line);color:var(--ink-2)}
+
+/* Page container */
+.content{width:100%;max-width:960px;margin:0 auto;padding:16px 16px 8px;min-width:0}
+.page{display:none;flex-direction:column;gap:14px;min-width:0;max-width:100%;animation:fadeUp .18s ease-out}
+.page.active{display:flex}
+@keyframes fadeUp{from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+/* Offline Notice Banner */
+.banner{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:10px 14px;border-radius:var(--r-md);
+  background:var(--amber-dim);border:1px solid rgba(245,158,11,.28);
+  color:#FDE68A;font-size:12px;
+}
+.banner-left{display:flex;align-items:center;gap:8px;min-width:0}
+
+/* Cards & Panels */
+.panel{
+  background:var(--surf);
+  border:1px solid var(--line);
+  border-radius:var(--r-lg);
+  padding:16px;
+  min-width:0;max-width:100%;
+}
+.panel-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-bottom:12px;min-width:0;
+}
+.panel-title{font-size:14px;font-weight:600;color:var(--ink);display:flex;align-items:center;gap:7px;min-width:0}
+.panel-link{
+  display:inline-flex;align-items:center;gap:3px;
+  font-size:12px;font-weight:500;color:var(--ink-2);padding:4px 8px;margin:-4px -8px;border-radius:8px;
+}
+.panel-link:hover{color:var(--volt);background:rgba(255,255,255,.04)}
+
+/* Overview — Calm & Minimal */
+.ov-hero{
+  background:linear-gradient(180deg,rgba(21,28,43,.88) 0%,var(--surf) 100%);
+  border:1px solid var(--line);
+  border-radius:20px;
+  padding:20px 18px 16px;
+  min-width:0;
+}
+.ov-hero-meta{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  margin-bottom:8px;
+}
+.room-tag{
+  display:inline-flex;align-items:center;gap:6px;
+  height:24px;padding:0 10px;border-radius:999px;
+  font-size:12px;font-weight:600;
+  background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--ink);
+}
+.room-tag.r-pub{color:var(--cyan);background:var(--cyan-dim);border-color:rgba(56,189,248,.28)}
+.room-tag.r-rise{color:var(--volt);background:var(--volt-dim);border-color:var(--volt-ring)}
+.room-tag.r-high{color:var(--amber);background:var(--amber-dim);border-color:rgba(245,158,11,.32)}
+.ov-sess{font-size:12px;color:var(--ink-2)}
+.ov-balance-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:2px 0 12px}
+.ov-balance{
+  font-size:clamp(34px,9.5vw,48px);
+  font-weight:750;letter-spacing:-.025em;line-height:1.05;
+  color:var(--ink);
+}
+.ov-unit{font-size:13px;color:var(--ink-3);font-weight:500}
+.ov-prog-wrap{display:flex;flex-direction:column;gap:6px;margin-bottom:18px}
+.ov-prog-track{height:5px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+.ov-prog-fill{height:100%;border-radius:999px;background:var(--volt);width:0;transition:width .35s ease}
+.ov-prog-lbl{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)}
+
+.kpi-strip{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  border-top:1px solid var(--line);
+  margin:0 -18px -16px;
+}
+.kpi-cell{
+  padding:14px 18px;min-width:0;
+  border-bottom:1px solid var(--line);
+}
+.kpi-cell:nth-child(odd){border-right:1px solid var(--line)}
+.kpi-cell:nth-child(3),.kpi-cell:nth-child(4){border-bottom:0}
+.kpi-k{font-size:12px;color:var(--ink-3);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi-v{font-size:19px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi-sub{font-size:11px;color:var(--ink-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Live Pulse Card on Overview */
+.pulse-card{
+  display:flex;align-items:center;gap:14px;width:100%;text-align:left;
+  background:var(--surf);border:1px solid var(--line);border-radius:var(--r-lg);
+  padding:14px 16px;min-width:0;
+  transition:border-color .15s,background .15s,transform .1s;
+}
+.pulse-card:hover{border-color:var(--line-2);background:var(--surf-2)}
+.pulse-card:active{transform:scale(.992)}
+.pulse-card.in-round{border-color:rgba(212,255,0,.32)}
+.ring-box{position:relative;width:52px;height:52px;flex-shrink:0;display:grid;place-items:center}
+.ring-box svg{position:absolute;inset:0;width:52px;height:52px;transform:rotate(-90deg)}
+.ring-txt{display:flex;flex-direction:column;align-items:center;line-height:1}
+.ring-num{font-size:13px;font-weight:700;color:var(--ink)}
+.ring-sub{font-size:11px;color:var(--ink-3);margin-top:1px}
+.pulse-body{flex:1;min-width:0}
+.pulse-top{display:flex;align-items:center;gap:7px;margin-bottom:3px;min-width:0}
+.phase-chip{
+  display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:6px;
+  font-size:11px;font-weight:600;background:var(--surf-3);color:var(--ink-2);flex-shrink:0;
+}
+.phase-chip.hot{background:var(--volt-dim);color:var(--volt)}
+.phase-chip.info{background:var(--cyan-dim);color:var(--cyan)}
+.pulse-title{font-size:14px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pulse-desc{font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pulse-chev{color:var(--ink-3);flex-shrink:0}
+
+/* Overview Sparkline + Latest 3 */
+.spark-wrap{width:100%;margin-bottom:10px}
+.spark-svg{display:block;width:100%;aspect-ratio:560/96;height:auto}
+.recent-list{display:flex;flex-direction:column;border-top:1px solid var(--line);margin:0 -16px -16px}
+.recent-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 16px;border-bottom:1px solid var(--line);text-align:left;width:100%;
+  transition:background .12s;min-width:0;
+}
+.recent-row:last-child{border-bottom:0;border-radius:0 0 var(--r-lg) var(--r-lg)}
+.recent-row:hover{background:rgba(255,255,255,.025)}
+.recent-l{display:flex;align-items:center;gap:10px;min-width:0}
+.recent-seq{font-size:12px;color:var(--ink-3);width:38px;flex-shrink:0}
+.recent-meta{display:flex;flex-direction:column;min-width:0}
+.recent-out{font-size:13px;font-weight:600;color:var(--ink);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.recent-time{font-size:11px;color:var(--ink-3)}
+.recent-p{font-size:15px;font-weight:700;white-space:nowrap;flex-shrink:0}
+.ov-foot{text-align:center;font-size:12px;color:var(--ink-3);padding:4px 0 2px}
+
+/* Outcome Pills */
+.tag{
+  display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:5px;
+  font-size:11px;font-weight:600;white-space:nowrap;
+  background:rgba(255,255,255,.06);color:var(--ink-2);
+}
+.tag.g{background:var(--green-dim);color:#4ADE80}
+.tag.r{background:var(--red-dim);color:#FB7185}
+.tag.c{background:var(--cyan-dim);color:#7DD3FC}
+.tag.a{background:var(--amber-dim);color:#FCD34D}
+.tag.v{background:var(--volt-dim);color:var(--volt)}
+
+/* Segmented Tabs */
+.seg{
+  display:inline-flex;background:var(--surf);border:1px solid var(--line);
+  border-radius:11px;padding:3px;gap:3px;width:100%;
+}
+.seg-btn{
+  flex:1;height:34px;border-radius:8px;font-size:13px;font-weight:600;
+  color:var(--ink-2);display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  transition:background .15s,color .15s;white-space:nowrap;min-width:0;
+}
+.seg-btn.active{background:var(--surf-3);color:var(--ink)}
+.seg-btn.volt-active.active{background:var(--volt);color:#080A0F}
+.page-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.page-bar .seg{flex:1;min-width:0}
+
+/* Chips / Pill Row */
+.chip-row{
+  display:flex;align-items:center;gap:6px;overflow-x:auto;
+  padding-bottom:2px;scrollbar-width:none;min-width:0;max-width:100%;
+}
+.chip-row::-webkit-scrollbar{display:none}
+.chip-wrap{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.chip{
+  display:inline-flex;align-items:center;gap:4px;flex-shrink:0;
+  height:30px;padding:0 11px;border-radius:999px;
+  font-size:12px;font-weight:500;color:var(--ink-2);
+  background:var(--surf-2);border:1px solid var(--line);
+  transition:all .14s;white-space:nowrap;
+}
+.chip:hover{border-color:var(--line-2);color:var(--ink)}
+.chip.active{background:var(--volt-dim);border-color:var(--volt-ring);color:var(--volt);font-weight:600}
+.chip.sm{height:27px;padding:0 9px;font-size:11px}
+
+/* Buttons */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:38px;padding:0 14px;border-radius:10px;
+  font-size:13px;font-weight:600;white-space:nowrap;
+  background:var(--surf-2);border:1px solid var(--line-2);color:var(--ink);
+  transition:background .14s,border-color .14s,transform .08s,opacity .14s;
+}
+.btn:hover{background:var(--surf-3)}
+.btn:active{transform:scale(.98)}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+.btn.sm{height:32px;padding:0 11px;font-size:12px;border-radius:8px}
+.btn.lg{height:44px;font-size:14px;border-radius:12px}
+.btn.primary{background:var(--volt);border-color:var(--volt);color:#080A0F}
+.btn.primary:hover{background:#E2FF47}
+.btn.danger{background:var(--red-dim);border-color:rgba(244,63,94,.42);color:#FDA4AF}
+.btn.danger.armed{background:var(--red);border-color:var(--red);color:#fff}
+.btn.amber{background:var(--amber-dim);border-color:rgba(245,158,11,.4);color:#FDE68A}
+.btn.amber.armed{background:var(--amber);border-color:var(--amber);color:#080A0F}
+.btn.cyan{background:var(--cyan-dim);border-color:rgba(56,189,248,.38);color:#7DD3FC}
+.btn.icon-only{width:34px;padding:0}
+
+/* Grids */
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
+.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
+.g4{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+.g2>*,.g3>*,.g4>*{min-width:0;max-width:100%}
+.stat-box{
+  background:var(--surf-2);border:1px solid var(--line);border-radius:10px;
+  padding:10px 12px;min-width:0;
+}
+.stat-box .k{font-size:11px;color:var(--ink-3);margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat-box .v{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Live Tab */
+.stage-panel{padding:10px;display:flex;flex-direction:column;gap:10px}
+.stage-box{
+  position:relative;width:100%;aspect-ratio:16/9;
+  border-radius:10px;overflow:hidden;background:#05070B;
+  border:1px solid var(--line);user-select:none;
+}
+.stage-box img{display:block;width:100%;height:100%;object-fit:contain;background:#05070B}
+.stage-box.tap-on{cursor:crosshair;border-color:var(--volt-ring)}
+.stage-roi{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.stage-badge{
+  position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  pointer-events:none;
+}
+.stage-pill{
+  height:22px;padding:0 8px;border-radius:6px;font-size:11px;font-weight:600;
+  background:rgba(8,10,15,.78);border:1px solid rgba(255,255,255,.14);color:var(--ink);
+  backdrop-filter:blur(6px);display:inline-flex;align-items:center;gap:4px;
+}
+.stage-empty{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;color:var(--ink-3);font-size:12px;background:rgba(5,7,11,.78);text-align:center;padding:16px;
+}
+.tap-ripple{
+  position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;
+  border:2px solid var(--volt);background:rgba(212,255,0,.22);pointer-events:none;
+  animation:ripple .55s ease-out forwards;
+}
+@keyframes ripple{from{transform:scale(.4);opacity:1}to{transform:scale(2.1);opacity:0}}
+.stage-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0}
+
+/* 7-stage stepper */
+.stepper{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;min-width:0}
+.step{
+  display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 2px;
+  border-radius:8px;background:var(--surf-2);border:1px solid transparent;
+  font-size:11px;color:var(--ink-3);min-width:0;
+}
+.step .bar{width:100%;max-width:22px;height:3px;border-radius:2px;background:rgba(255,255,255,.1)}
+.step.done{color:var(--ink-2)}
+.step.done .bar{background:rgba(212,255,0,.45)}
+.step.curr{background:var(--volt-dim);border-color:var(--volt-ring);color:var(--volt);font-weight:600}
+.step.curr .bar{background:var(--volt)}
+.ammo-row{display:flex;align-items:center;gap:5px}
+.ammo-pip{width:14px;height:6px;border-radius:3px;background:var(--volt)}
+.ammo-pip.used{background:rgba(255,255,255,.12)}
+
+/* Histogram & Chart SVGs */
+.chart-svg{display:block;width:100%;height:auto;touch-action:none}
+.hist-svg{aspect-ratio:560/172}
+.main-chart-svg{aspect-ratio:640/240}
+.dist-svg{aspect-ratio:560/160}
+.quant-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:10px}
+.quant-item{background:var(--surf-2);border:1px solid var(--line);border-radius:8px;padding:7px 4px;text-align:center;min-width:0}
+.quant-item .k{font-size:11px;color:var(--ink-3)}
+.quant-item .v{font-size:12px;font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 12x10 Board Digital Twin */
+.board-grid{
+  position:relative;display:grid;
+  grid-template-columns:repeat(12,minmax(0,1fr));
+  grid-template-rows:repeat(10,minmax(0,1fr));
+  gap:2px;width:100%;aspect-ratio:12/10;
+  background:var(--bg-soft);padding:4px;border-radius:10px;border:1px solid var(--line);
+}
+.board-bg-cell{background:rgba(255,255,255,.025);border-radius:3px;z-index:1}
+.board-item{
+  border-radius:5px;border:1.5px solid rgba(255,255,255,.22);
+  display:flex;align-items:center;justify-content:center;flex-direction:column;
+  font-size:11px;font-weight:700;overflow:hidden;position:relative;z-index:2;
+  min-width:0;min-height:0;width:100%;height:100%;
+  transition:transform .12s,box-shadow .12s;padding:1px;line-height:1.05;
+}
+.board-item.is-dashed{border-style:dashed;opacity:.88}
+.board-item .bi-shp{font-size:9px;font-weight:600;opacity:.78;margin-top:1px;letter-spacing:-.02em}
+.board-item:hover,.board-item.sel{transform:scale(1.04);z-index:5;box-shadow:0 0 0 2px var(--volt)}
+.board-item img{width:100%;height:100%;object-fit:contain;pointer-events:none}
+.rar-Z{background:rgba(244,63,94,.28);border-color:rgba(244,63,94,.75);color:#FDA4AF}
+.rar-S{background:rgba(245,158,11,.26);border-color:rgba(245,158,11,.72);color:#FDE68A}
+.rar-A{background:rgba(168,85,247,.26);border-color:rgba(168,85,247,.70);color:#E9D5FF}
+.rar-B{background:rgba(56,189,248,.22);border-color:rgba(56,189,248,.62);color:#BAE6FD}
+.rar-C{background:rgba(34,197,94,.22);border-color:rgba(34,197,94,.62);color:#86EFAC}
+.rar-U{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.32);color:var(--ink-2)}
+.board-detail{
+  margin-top:10px;padding:10px 12px;border-radius:10px;
+  background:var(--surf-2);border:1px solid var(--line);
+  display:flex;align-items:center;gap:12px;font-size:12px;min-width:0;
+}
+.board-detail img{width:40px;height:40px;object-fit:contain;border-radius:6px;background:var(--bg-soft);flex-shrink:0}
+
+/* Clues */
+.clue-card{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:11px 12px;border-radius:10px;background:var(--surf-2);border:1px solid var(--line);min-width:0;
+}
+.clue-card.target{border-color:var(--volt-ring);background:var(--volt-dim)}
+.clue-info{min-width:0;flex:1}
+.clue-title{font-size:13px;font-weight:600;color:var(--ink)}
+.clue-meta{font-size:11px;color:var(--ink-2);margin-top:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* Inputs */
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field label{font-size:12px;color:var(--ink-2);font-weight:500}
+.inp,.sel,.txta{
+  width:100%;min-width:0;background:var(--bg-soft);border:1px solid var(--line-2);
+  border-radius:9px;padding:8px 11px;font-size:13px;color:var(--ink);outline:none;
+  transition:border-color .14s;
+}
+.inp:focus,.sel:focus,.txta:focus{border-color:var(--volt)}
+.txta{resize:vertical;min-height:76px;line-height:1.5}
+.search-box{position:relative;flex:1;min-width:0}
+.search-box svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--ink-3);pointer-events:none}
+.search-box .inp{padding-left:32px;height:36px}
+
+/* Toggle Switch */
+.sw-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 0;border-bottom:1px solid var(--line);
+}
+.sw-row:last-child{border-bottom:0;padding-bottom:4px}
+.sw-row:first-child{padding-top:4px}
+.sw-meta{min-width:0}
+.sw-lbl{font-size:13px;font-weight:600;color:var(--ink)}
+.sw-sub{font-size:11px;color:var(--ink-3);margin-top:1px}
+.sw{
+  position:relative;width:44px;height:25px;border-radius:999px;flex-shrink:0;
+  background:var(--surf-3);border:1px solid var(--line-2);transition:background .16s,border-color .16s;
+}
+.sw::after{
+  content:"";position:absolute;top:2px;left:2px;width:19px;height:19px;border-radius:50%;
+  background:var(--ink-2);transition:transform .16s,background .16s;
+}
+.sw.on{background:var(--volt);border-color:var(--volt)}
+.sw.on::after{transform:translateX(19px);background:#080A0F}
+
+/* Match Records */
+.match-item{
+  border-bottom:1px solid var(--line);
+}
+.match-item:last-child{border-bottom:0}
+.match-head{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:11px 14px;text-align:left;min-width:0;transition:background .12s;
+}
+.match-head:hover{background:rgba(255,255,255,.025)}
+.match-det{
+  padding:0 14px 12px;font-size:12px;color:var(--ink-2);
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;
+  background:rgba(255,255,255,.018);border-top:1px dashed var(--line);padding-top:10px;
+}
+.tbl-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+table.tbl{width:100%;border-collapse:collapse;font-size:12px;min-width:520px}
+table.tbl th,table.tbl td{padding:9px 10px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+table.tbl th{color:var(--ink-3);font-weight:600;font-size:11px}
+table.tbl td.num,table.tbl th.num{text-align:right}
+
+/* Outcome Stacked Bar */
+.stack-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--surf-3);gap:2px}
+.stack-leg{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;font-size:12px;color:var(--ink-2)}
+.leg-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:5px}
+
+/* Chart Scrub Tooltip */
+.chart-wrap{position:relative;width:100%}
+.scrub-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  min-height:22px;font-size:12px;color:var(--ink-2);margin-bottom:6px;flex-wrap:wrap;
+}
+
+/* Catalog Grid */
+.cat-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+.cat-card{
+  background:var(--surf-2);border:1px solid var(--line);border-radius:11px;
+  padding:10px;display:flex;align-items:center;gap:10px;min-width:0;
+}
+.cat-ico{
+  width:42px;height:42px;border-radius:8px;background:var(--bg-soft);border:1px solid var(--line);
+  display:grid;place-items:center;flex-shrink:0;overflow:hidden;
+}
+.cat-ico img{width:36px;height:36px;object-fit:contain}
+.cat-meta{min-width:0;flex:1}
+.cat-top{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600}
+.cat-price{font-size:13px;font-weight:700;color:var(--ink);margin-top:2px}
+.cat-sub{font-size:11px;color:var(--ink-3)}
+
+/* Lock / PIN Panel */
+.lock-box{
+  max-width:400px;margin:28px auto;text-align:left;
+  background:var(--surf);border:1px solid var(--line);border-radius:20px;padding:24px 22px;
+}
+.lock-title{font-size:17px;font-weight:700;margin:0 0 8px;display:flex;align-items:center;gap:8px;color:var(--ink)}
+.lock-title svg{flex-shrink:0;color:var(--volt)}
+.lock-title.is-warn svg{color:var(--amber)}
+.lock-desc{font-size:13px;color:var(--ink-2);margin:0 0 18px;line-height:1.58}
+.pin-inp{
+  width:100%;height:48px;text-align:center;font-size:22px;font-weight:700;
+  letter-spacing:.35em;font-family:var(--mono);
+  background:var(--bg-soft);border:1px solid var(--line-2);border-radius:12px;
+  color:var(--ink);outline:none;margin-bottom:12px;
+}
+.pin-inp:focus{border-color:var(--volt)}
+.pin-err{font-size:12px;color:#FB7185;min-height:18px;margin-bottom:8px}
+
+/* Logs */
+.log-list{display:flex;flex-direction:column;gap:6px;max-height:540px;overflow-y:auto}
+.log-row{
+  padding:8px 10px;border-radius:8px;background:var(--surf-2);border:1px solid var(--line);
+  font-size:12px;display:flex;flex-direction:column;gap:2px;min-width:0;word-break:break-word;
+}
+.log-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--ink-3)}
+
+/* Range slider */
+input[type=range]{width:100%;accent-color:var(--volt);height:6px;cursor:pointer}
+
+/* Collapsible details */
+details.fold{background:var(--surf);border:1px solid var(--line);border-radius:var(--r-lg);padding:12px 16px}
+details.fold summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink-2);list-style:none;display:flex;align-items:center;justify-content:space-between}
+details.fold summary::-webkit-details-marker{display:none}
+details.fold[open] summary{color:var(--ink);margin-bottom:10px}
+
+/* Fullscreen dialog */
+dialog.fs-dlg{
+  width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;
+  margin:0;padding:0;border:0;background:#04060A;color:var(--ink);
+}
+dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
+.fs-wrap{display:flex;flex-direction:column;height:100%;padding:var(--safe-t) 12px calc(12px + var(--safe-b))}
+.fs-top{display:flex;align-items:center;justify-content:space-between;height:46px;gap:8px;flex-shrink:0}
+.fs-stage{flex:1;position:relative;display:grid;place-items:center;overflow:hidden;border-radius:10px;background:#000}
+.fs-stage img{max-width:100%;max-height:100%;object-fit:contain}
+
+/* Settlement Screenshot + Side-by-Side Details */
+.settle-split{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:12px;
+  padding:12px 14px 14px;border-top:1px solid var(--line);background:var(--surf-2);
+}
+@media(min-width:680px){
+  .settle-split{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);align-items:start}
+}
+.settle-shot-btn{
+  display:block;width:100%;padding:0;border:1px solid var(--line-2);border-radius:10px;
+  overflow:hidden;background:#05070B;cursor:zoom-in;position:relative;
+}
+.settle-shot-btn img{display:block;width:100%;height:auto;object-fit:contain}
+.settle-side{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;
+  font-size:12px;min-width:0;align-content:start;
+}
+.live-shot-preview{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;
+  padding:10px;border-radius:10px;background:var(--bg-2);border:1px solid var(--line);margin-bottom:10px;
+}
+@media(min-width:560px){
+  .live-shot-preview{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);align-items:start}
+}
+
+/* Red Collectible Gallery (87 Tab-1 Diamond Slots) */
+.red-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0}
+@media(min-width:640px){.red-grid{grid-template-columns:repeat(8,minmax(0,1fr))}}
+.red-slot{
+  position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;
+  padding:6px 4px;border-radius:10px;background:var(--surf-2);border:1px solid var(--line);
+  text-align:center;min-width:0;cursor:pointer;color:var(--ink);
+}
+.red-slot.is-miss{border-color:rgba(244,63,94,.42);background:rgba(244,63,94,.06)}
+.red-slot.is-auto{border-color:rgba(56,189,248,.65);background:rgba(56,189,248,.08)}
+.red-slot img{width:54px;height:54px;object-fit:contain;border-radius:7px;display:block;background:#080A0F}
+.red-slot .rs-pos{font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.red-slot .rs-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.red-slot .rs-badge{
+  position:absolute;top:4px;right:4px;padding:1px 5px;border-radius:5px;
+  font-size:12px;font-weight:700;line-height:1.25;
+}
+.red-slot .rs-badge.miss{background:#BE123C;color:#FFF}
+.red-slot .rs-badge.own{background:rgba(22,163,74,.9);color:#FFF}
+.red-slot .rs-badge.auto{background:#0284C7;color:#FFF}
+.ov-red-bar{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:11px 14px;border-radius:14px;background:var(--surf);border:1px solid var(--line);
+  color:var(--ink);text-align:left;cursor:pointer;
+}
+.ov-red-bar:hover{border-color:var(--line-2)}
+
+/* Bottom Tab Bar (Mobile) */
+.tabbar{
+  position:fixed;left:0;right:0;bottom:0;z-index:50;
+  height:calc(var(--tab-h) + var(--safe-b));
+  padding:6px 8px calc(6px + var(--safe-b));
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;
+  background:rgba(10,13,20,.9);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border-top:1px solid var(--line);
+}
+.tab-btn{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  border-radius:10px;color:var(--ink-3);font-size:11px;font-weight:500;
+  transition:color .14s,background .14s;min-width:0;position:relative;
+}
+.tab-btn.active{color:var(--volt);font-weight:600}
+.tab-btn .lock-dot{
+  position:absolute;top:5px;right:calc(50% - 14px);
+  width:6px;height:6px;border-radius:50%;background:var(--ink-3);
+}
+
+/* Toast */
+.toast{
+  position:fixed;left:50%;bottom:calc(var(--tab-h) + var(--safe-b) + 14px);
+  transform:translate(-50%,14px);opacity:0;pointer-events:none;z-index:90;
+  background:var(--surf-3);border:1px solid var(--line-2);color:var(--ink);
+  padding:9px 15px;border-radius:999px;font-size:12px;font-weight:600;
+  box-shadow:0 10px 30px rgba(0,0,0,.45);
+  transition:opacity .18s,transform .18s;max-width:90vw;text-align:center;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.ok{border-color:var(--volt-ring);color:var(--volt)}
+.toast.err{border-color:rgba(244,63,94,.5);color:#FDA4AF}
+
+/* Empty / Loading Skeleton */
+.empty-box{padding:28px 16px;text-align:center;color:var(--ink-3);font-size:13px}
+.skel{
+  height:14px;border-radius:6px;
+  background:linear-gradient(90deg,var(--surf-2) 25%,var(--surf-3) 50%,var(--surf-2) 75%);
+  background-size:200% 100%;animation:shimmer 1.2s infinite;
+}
+@keyframes shimmer{to{background-position:-200% 0}}
+
+/* Responsive: Tablet & Desktop */
+@media(min-width:720px){
+  .kpi-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .kpi-cell{border-bottom:0;border-right:1px solid var(--line)}
+  .kpi-cell:last-child{border-right:0}
+  .g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .cat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .match-det{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(min-width:960px){
+  .tabbar{display:none}
+  .main-col{padding-bottom:32px}
+  .topbar .brand-mark,.topbar .brand-name{display:none}
+  .rail{
+    display:flex;flex-direction:column;justify-content:space-between;
+    position:sticky;top:0;height:100dvh;width:var(--rail-w);flex-shrink:0;
+    background:var(--bg-soft);border-right:1px solid var(--line);
+    padding:18px 12px;
+  }
+  .rail-brand{display:flex;align-items:center;gap:10px;padding:4px 8px 18px;border-bottom:1px solid var(--line);margin-bottom:14px}
+  .rail-sub{font-size:11px;color:var(--ink-3);margin-top:1px}
+  .rail-nav{display:flex;flex-direction:column;gap:4px}
+  .rail-btn{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    height:40px;padding:0 12px;border-radius:10px;
+    font-size:13px;font-weight:500;color:var(--ink-2);text-align:left;
+    transition:background .14s,color .14s;
+  }
+  .rail-btn:hover{background:rgba(255,255,255,.04);color:var(--ink)}
+  .rail-btn.active{background:var(--volt-dim);color:var(--volt);font-weight:600}
+  .rail-btn-l{display:flex;align-items:center;gap:10px}
+  .rail-foot{padding:12px 10px 0;border-top:1px solid var(--line);font-size:11px;color:var(--ink-3);display:flex;flex-direction:column;gap:4px}
+  .content{padding:24px 28px}
+  .ov-hero{padding:26px 24px 18px}
+  .kpi-strip{margin:0 -24px -18px}
+  .kpi-cell{padding:16px 24px}
+  .live-split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.95fr);gap:14px;align-items:start}
+  .ctrl-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+  .cat-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .toast{bottom:24px}
+}
+@media(prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+
+<!-- Author-crafted SVG Icon Sprite -->
+<svg hidden aria-hidden="true">
+  <symbol id="ic-gavel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14.5 5.5 18.5 9.5"/><path d="m11.5 2.5 10 10-3 3-10-10z"/><path d="m13.5 10.5-9 9"/><path d="M3 21h9"/>
+  </symbol>
+  <symbol id="ic-overview" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/>
+  </symbol>
+  <symbol id="ic-live" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4"/><path d="M4.9 19.1a10 10 0 0 1 0-14.2"/><path d="M19.1 4.9a10 10 0 0 1 0 14.2"/>
+  </symbol>
+  <symbol id="ic-records" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/>
+  </symbol>
+  <symbol id="ic-control" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.3" fill="var(--bg)"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.3" fill="var(--bg)"/>
+  </symbol>
+  <symbol id="ic-tools" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+  </symbol>
+  <symbol id="ic-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+  </symbol>
+  <symbol id="ic-unlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>
+  </symbol>
+  <symbol id="ic-play" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></symbol>
+  <symbol id="ic-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+  </symbol>
+  <symbol id="ic-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
+  </symbol>
+  <symbol id="ic-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></symbol>
+  <symbol id="ic-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></symbol>
+  <symbol id="ic-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+  </symbol>
+  <symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></symbol>
+  <symbol id="ic-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m10.3 3.9-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><circle cx="12" cy="17" r=".8" fill="currentColor"/>
+  </symbol>
+  <symbol id="ic-tap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/>
+  </symbol>
+</svg>
+
+<div class="shell">
+  <!-- Desktop Sidebar Rail -->
+  <aside class="rail" aria-label="主导航">
+    <div>
+      <div class="rail-brand">
+        <div class="brand-mark"><svg width="16" height="16"><use href="#ic-gavel"/></svg></div>
+        <div>
+          <div class="brand-name">PHAETHON</div>
+          <div class="rail-sub">绝区零拍卖战况</div>
+        </div>
+      </div>
+      <nav class="rail-nav">
+        <button class="rail-btn active" data-nav="overview"><span class="rail-btn-l"><svg width="17" height="17"><use href="#ic-overview"/></svg>总览</span></button>
+        <button class="rail-btn" data-nav="live"><span class="rail-btn-l"><svg width="17" height="17"><use href="#ic-live"/></svg>实时</span></button>
+        <button class="rail-btn" data-nav="records"><span class="rail-btn-l"><svg width="17" height="17"><use href="#ic-records"/></svg>战绩</span></button>
+        <button class="rail-btn" data-nav="control">
+          <span class="rail-btn-l"><svg width="17" height="17"><use href="#ic-control"/></svg>操控</span>
+          <svg id="railLockIco" width="13" height="13" class="dim" hidden><use href="#ic-lock"/></svg>
+        </button>
+        <button class="rail-btn" data-nav="tools"><span class="rail-btn-l"><svg width="17" height="17"><use href="#ic-tools"/></svg>工具</span></button>
+      </nav>
+    </div>
+    <div class="rail-foot">
+      <div id="railModeTxt">连接中...</div>
+      <div id="railSyncTxt" class="tnum">--</div>
+    </div>
+  </aside>
+
+  <!-- Main Column -->
+  <div class="main-col">
+    <header class="topbar">
+      <div class="brand-row">
+        <div class="brand-mark"><svg width="16" height="16"><use href="#ic-gavel"/></svg></div>
+        <span class="brand-name">PHAETHON</span>
+        <span id="statePill" class="state-pill"><span class="dot"></span><span id="stateTxt">连接中</span></span>
+      </div>
+      <div class="top-actions">
+        <button id="topRunBtn" class="top-btn primary" hidden>
+          <svg width="12" height="12"><use href="#ic-play"/></svg><span id="topRunTxt">启动</span>
+        </button>
+        <button id="topLockBtn" class="top-btn ghost" hidden>
+          <svg width="12" height="12"><use href="#ic-lock"/></svg><span>只读 · 解锁</span>
+        </button>
+        <span id="topCacheTag" class="tag a" hidden>离线缓存</span>
+      </div>
+    </header>
+
+    <main class="content">
+      <div id="offlineBanner" class="banner" hidden>
+        <div class="banner-left">
+          <svg width="15" height="15"><use href="#ic-warn"/></svg>
+          <span id="offlineBannerTxt">Mac 主机当前离线，正在展示最近一次同步的缓存战绩。</span>
+        </div>
+      </div>
+
+      <!-- ==================== 1. OVERVIEW (MINIMAL, ~1 KB ONLY) ==================== -->
+      <section id="page-overview" class="page active" aria-label="总览">
+        <div class="ov-hero">
+          <div class="ov-hero-meta">
+            <span id="ovRoom" class="room-tag">大众场</span>
+            <span id="ovSess" class="ov-sess tnum">等待同步...</span>
+          </div>
+          <div class="ov-balance-row">
+            <div id="ovBal" class="ov-balance tnum">--</div>
+            <span class="ov-unit">邦布币</span>
+          </div>
+          <div id="ovProgWrap" class="ov-prog-wrap">
+            <div class="ov-prog-track"><div id="ovProgFill" class="ov-prog-fill"></div></div>
+            <div class="ov-prog-lbl tnum">
+              <span id="ovProgL">升级进度</span>
+              <span id="ovProgR">--</span>
+            </div>
+          </div>
+          <div class="kpi-strip">
+            <div class="kpi-cell">
+              <div class="kpi-k">累计净收益</div>
+              <div id="ovNet" class="kpi-v tnum">--</div>
+              <div id="ovNetSub" class="kpi-sub tnum">--</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-k">获拍 / 弃标</div>
+              <div id="ovWL" class="kpi-v tnum">--</div>
+              <div id="ovWLSub" class="kpi-sub tnum">共 -- 局</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-k">场均净利</div>
+              <div id="ovAvg" class="kpi-v tnum">--</div>
+              <div id="ovAvgSub" class="kpi-sub tnum">--</div>
+            </div>
+            <div class="kpi-cell">
+              <div class="kpi-k">正收益 / 时薪</div>
+              <div id="ovRate" class="kpi-v tnum">--</div>
+              <div id="ovRateSub" class="kpi-sub tnum">--</div>
+            </div>
+          </div>
+        </div>
+
+        <button id="ovPulse" class="pulse-card" type="button">
+          <div class="ring-box">
+            <svg viewBox="0 0 52 52" aria-hidden="true">
+              <circle cx="26" cy="26" r="22" fill="none" stroke="rgba(255,255,255,.09)" stroke-width="3.5"/>
+              <circle id="ovRingArc" cx="26" cy="26" r="22" fill="none" stroke="var(--volt)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="138.2" stroke-dashoffset="138.2"/>
+            </svg>
+            <div class="ring-txt tnum">
+              <span id="ovRingNum" class="ring-num">--</span>
+              <span id="ovRingSub" class="ring-sub">状态</span>
+            </div>
+          </div>
+          <div class="pulse-body">
+            <div class="pulse-top">
+              <span id="ovPhaseChip" class="phase-chip">等待中</span>
+              <span id="ovHeroTitle" class="pulse-title">正在连接战况摘要...</span>
+            </div>
+            <div id="ovHeroDesc" class="pulse-desc tnum">点击进入实时画面、估值分布与棋盘</div>
+          </div>
+          <svg class="pulse-chev" width="18" height="18"><use href="#ic-chev"/></svg>
+        </button>
+
+        <button id="ovRedBar" class="ov-red-bar" type="button">
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span style="font-size:13px;font-weight:700">收藏品红品图谱</span>
+              <span id="ovRedProg" class="tag r tnum">还差 -- 件</span>
+              <span id="ovRedAutoTag" class="tag c tnum" hidden>自动发仓 0</span>
+            </div>
+            <div id="ovRedSub" class="dim tnum" style="font-size:12px">仅保留收藏品(第1页)未收录红品 · 点此查看缺什么</div>
+          </div>
+          <svg class="pulse-chev" width="16" height="16"><use href="#ic-chev"/></svg>
+        </button>
+
+        <div class="panel">
+          <div class="panel-hd">
+            <div class="panel-title">近 20 局走势</div>
+            <button class="panel-link" type="button" data-nav="records">
+              <span>全部战绩</span><svg width="14" height="14"><use href="#ic-chev"/></svg>
+            </button>
+          </div>
+          <div class="spark-wrap">
+            <svg id="ovSparkSvg" class="spark-svg" viewBox="0 0 560 96" role="img" aria-label="近20局净收益走势"></svg>
+          </div>
+          <div id="ovLatest3" class="recent-list">
+            <div class="empty-box">暂无对局记录</div>
+          </div>
+        </div>
+
+        <div class="ov-foot tnum" id="ovFoot">按需加载 · 总览仅同步 ~1 KB 摘要 · 其他页面打开时才加载</div>
+      </section>
+
+      <!-- ==================== 2. LIVE (LAZY ON OPEN) ==================== -->
+      <section id="page-live" class="page" aria-label="实时">
+        <div class="live-split">
+          <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+            <div class="panel stage-panel">
+              <div id="stageBox" class="stage-box">
+                <img id="liveImg" alt="游戏实时画面" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='16' height='9' fill='%2305070B'/%3E%3C/svg%3E">
+                <svg id="roiSvg" class="stage-roi" viewBox="0 0 1000 562.5" hidden></svg>
+                <div class="stage-badge">
+                  <span id="stagePhaseBadge" class="stage-pill">实时画面</span>
+                  <span id="stageMaskBadge" class="stage-pill" hidden>UID 已自动遮罩</span>
+                </div>
+                <div id="stageEmpty" class="stage-empty">
+                  <span id="stageEmptyTxt">打开实时页后开始拉取画面</span>
+                </div>
+              </div>
+              <div class="stage-bar">
+                <div class="chip-row" id="fpsChips">
+                  <button class="chip sm" data-fps="800">0.8s</button>
+                  <button class="chip sm active" data-fps="1500">1.5s</button>
+                  <button class="chip sm" data-fps="3000">3s</button>
+                  <button class="chip sm" data-fps="0">暂停</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <button id="btnQual" class="chip sm">标清</button>
+                  <button id="btnRoi" class="chip sm">ROI 框</button>
+                  <button id="btnTapMode" class="chip sm" hidden><svg width="12" height="12"><use href="#ic-tap"/></svg>点屏</button>
+                  <button id="btnFrameNow" class="btn sm icon-only" aria-label="立即刷新画面"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+                  <button id="btnFs" class="btn sm icon-only" aria-label="全屏查看"><svg width="14" height="14"><use href="#ic-expand"/></svg></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-hd">
+                <div class="panel-title">当前决策与进度</div>
+                <div class="ammo-row" id="ammoRow" title="剩余出价次数"></div>
+              </div>
+              <div id="stepper" class="stepper"></div>
+              <div style="margin-top:12px;padding:11px 12px;border-radius:10px;background:var(--surf-2);border:1px solid var(--line)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <div id="lvDecTitle" style="font-size:15px;font-weight:700">--</div>
+                  <span id="lvDecTag" class="tag">--</span>
+                </div>
+                <div id="lvDecReason" style="font-size:12px;color:var(--ink-2);margin-top:4px">--</div>
+                <div id="lvDecWarns" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px" hidden></div>
+              </div>
+              <div class="g4" style="margin-top:10px">
+                <div class="stat-box"><div class="k">当前最高</div><div id="lvCurrBid" class="v tnum">--</div></div>
+                <div class="stat-box"><div class="k">暂定出价</div><div id="lvStagedBid" class="v tnum">--</div></div>
+                <div class="stat-box"><div class="k">入场 / 线索费</div><div id="lvSunk" class="v tnum">--</div></div>
+                <div class="stat-box"><div class="k">倒计时 / 回合</div><div id="lvTimer" class="v tnum">--</div></div>
+              </div>
+            </div>
+
+            <div class="panel" id="lvBidHistPanel">
+              <div class="panel-hd">
+                <div class="panel-title">历史竞拍价格</div>
+                <div style="display:flex;gap:6px;align-items:center" id="lvBidScopeBtns">
+                  <button class="chip sm active" type="button" data-scope="room">当前场次</button>
+                  <button class="chip sm" type="button" data-scope="all">全部</button>
+                </div>
+              </div>
+              <div id="lvLiveBidNow" hidden style="padding:8px 10px;border-radius:8px;background:var(--bg-2);border:1px solid var(--line);margin-bottom:8px"></div>
+              <div id="lvLastShotBox" hidden class="live-shot-preview"></div>
+              <div id="lvBidAvgStrip" class="g3" style="margin-bottom:10px" hidden></div>
+              <div id="lvBidHistList" style="display:flex;flex-direction:column;gap:6px;max-height:310px;overflow:auto"><div class="dim" style="font-size:12px">正在加载历史竞拍价格...</div></div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+            <div class="panel">
+              <div class="panel-hd">
+                <div class="panel-title">贝叶斯估值分布</div>
+                <span id="lvUiRange" class="tag c tnum" hidden>--</span>
+              </div>
+              <svg id="valHistSvg" class="chart-svg hist-svg" viewBox="0 0 560 172" role="img" aria-label="盲盒估值后验分布"></svg>
+              <div id="lvQuants" class="quant-row tnum"></div>
+              <div class="g2" style="margin-top:10px">
+                <div class="stat-box"><div class="k">不确定度 / ESS</div><div id="lvUnc" class="v tnum">--</div></div>
+                <div class="stat-box"><div class="k">估测占格</div><div id="lvTiles" class="v tnum">--</div></div>
+                <div class="stat-box"><div class="k">400万大奖概率</div><div id="lvJackpot" class="v tnum">--</div></div>
+                <div class="stat-box"><div class="k">Z 级刺客概率</div><div id="lvAssassin" class="v tnum">--</div></div>
+              </div>
+              <div id="lvValNotes" style="font-size:11px;color:var(--ink-3);margin-top:8px" hidden></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-hd">
+                <div class="panel-title">12×10 棋盘孪生</div>
+                <span id="lvBoardMeta" class="dim tnum" style="font-size:12px">0 格</span>
+              </div>
+              <div id="boardRarRow" class="chip-wrap" style="margin-bottom:8px"></div>
+              <div id="boardGrid" class="board-grid"></div>
+              <div id="boardDetail" class="board-detail" hidden></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-hd">
+                <div class="panel-title">线索与候选</div>
+                <span id="lvClueCnt" class="dim tnum" style="font-size:12px">0 条</span>
+              </div>
+              <div id="lvClueCands" style="display:flex;flex-direction:column;gap:8px"></div>
+              <div id="lvClueAcc" class="chip-wrap" style="margin-top:10px"></div>
+            </div>
+
+            <details class="fold">
+              <summary><span>原始 OCR 识别文本</span><span class="dim" style="font-size:11px">展开</span></summary>
+              <pre id="lvRawOcr" class="mono" style="margin:0;font-size:11px;color:var(--ink-2);white-space:pre-wrap;word-break:break-all;max-height:220px;overflow:auto">暂无数据</pre>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 3. RECORDS (HISTORY + ANALYTICS, LAZY) ==================== -->
+      <section id="page-records" class="page" aria-label="战绩">
+        <div class="page-bar">
+          <div class="seg" id="recSeg">
+            <button class="seg-btn active" data-sub="list">明细筛选</button>
+            <button class="seg-btn" data-sub="analytics">收益分析</button>
+          </div>
+          <button id="btnRecRefresh" class="btn sm icon-only" aria-label="刷新战绩"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+          <a id="btnRecCsvAll" class="btn sm icon-only" href="/api/export.csv" aria-label="导出完整CSV"><svg width="14" height="14"><use href="#ic-download"/></svg></a>
+        </div>
+
+        <!-- Sub: List & Filter -->
+        <div id="rec-list" style="display:flex;flex-direction:column;gap:12px;min-width:0">
+          <div class="panel" style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;gap:8px;align-items:center;min-width:0">
+              <div class="search-box">
+                <svg width="14" height="14"><use href="#ic-search"/></svg>
+                <input id="fSearch" class="inp" type="search" placeholder="搜 #序号 / 场次 / 战果 / 金额">
+              </div>
+              <select id="fSort" class="sel" style="width:128px;height:36px;padding:0 8px;flex-shrink:0" aria-label="排序方式">
+                <option value="seq_desc">最新优先</option>
+                <option value="seq_asc">最早优先</option>
+                <option value="prof_desc">净利最高</option>
+                <option value="prof_asc">净利最低</option>
+                <option value="abs_desc">波动最大</option>
+                <option value="val_desc">真值最高</option>
+                <option value="bal_desc">余额最高</option>
+              </select>
+            </div>
+            <div class="chip-row" id="fRoomChips">
+              <button class="chip sm active" data-v="all">全部场次</button>
+              <button class="chip sm" data-v="大众场">大众场</button>
+              <button class="chip sm" data-v="新贵场">新贵场</button>
+              <button class="chip sm" data-v="富豪场">富豪场</button>
+            </div>
+            <div class="chip-row" id="fOutChips">
+              <button class="chip sm active" data-v="all">全部战果</button>
+              <button class="chip sm" data-v="获拍盈利">获拍盈利</button>
+              <button class="chip sm" data-v="获拍亏损">获拍亏损</button>
+              <button class="chip sm" data-v="弃标吃返还">弃标吃返还</button>
+              <button class="chip sm" data-v="入场费亏">入场费亏</button>
+              <button class="chip sm" data-v="入场+线索">入场+线索</button>
+              <button class="chip sm" data-v="线索费亏">线索费亏</button>
+              <button class="chip sm" data-v="弃标平局">弃标平局</button>
+            </div>
+            <div class="chip-row" id="fQuickChips">
+              <button class="chip sm active" data-t="all">全部时间</button>
+              <button class="chip sm" data-t="today">今天</button>
+              <button class="chip sm" data-t="24h">近 24h</button>
+              <button class="chip sm" data-t="7d">近 7 天</button>
+              <button class="chip sm" data-m="pos">仅盈利</button>
+              <button class="chip sm" data-m="neg">仅亏损</button>
+              <button class="chip sm" data-m="bigwin">大赚 ≥5万</button>
+              <button class="chip sm" data-m="bigloss">大亏 ≤-5万</button>
+              <button class="chip sm" data-m="known">已知真值</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <input id="fMinP" class="inp tnum" type="number" placeholder="最小净利" style="width:98px;height:30px;padding:0 8px;font-size:12px">
+                <span class="dim">~</span>
+                <input id="fMaxP" class="inp tnum" type="number" placeholder="最大净利" style="width:98px;height:30px;padding:0 8px;font-size:12px">
+                <button id="btnFReset" class="btn sm" style="height:30px">重置</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <button id="btnViewCard" class="chip sm active">卡片</button>
+                <button id="btnViewTbl" class="chip sm">表格</button>
+                <button id="btnCsvFilt" class="btn sm" style="height:28px">导出筛选</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="recFiltStats" class="g4"></div>
+
+          <div class="panel" style="padding:0;overflow:hidden">
+            <div id="recListWrap"><div class="empty-box">正在加载历史战绩...</div></div>
+            <div id="recMoreWrap" style="padding:12px;text-align:center;border-top:1px solid var(--line)" hidden>
+              <button id="btnRecMore" class="btn sm">加载更多</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub: Analytics -->
+        <div id="rec-analytics" style="display:flex;flex-direction:column;gap:12px;min-width:0" hidden>
+          <div class="panel" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px">
+            <div class="chip-row" id="anRangeChips">
+              <button class="chip sm active" data-r="all">全部</button>
+              <button class="chip sm" data-r="20">近 20 局</button>
+              <button class="chip sm" data-r="50">近 50 局</button>
+              <button class="chip sm" data-r="100">近 100 局</button>
+              <button class="chip sm" data-r="today">今天</button>
+            </div>
+            <div class="chip-row" id="anRoomChips">
+              <button class="chip sm active" data-rm="all">全部场次</button>
+              <button class="chip sm" data-rm="大众场">大众场</button>
+              <button class="chip sm" data-rm="新贵场">新贵场</button>
+              <button class="chip sm" data-rm="富豪场">富豪场</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd" style="flex-wrap:wrap">
+              <div class="panel-title">收益曲线</div>
+              <div class="chip-row" id="anModeChips">
+                <button class="chip sm active" data-cm="cum">累计</button>
+                <button class="chip sm" data-cm="bal">余额</button>
+                <button class="chip sm" data-cm="single">单局+均线</button>
+                <button class="chip sm" data-cm="dd">回撤</button>
+              </div>
+            </div>
+            <div id="scrubInfo" class="scrub-bar tnum"><span>滑动或悬停图表查看单局详情</span></div>
+            <div class="chart-wrap">
+              <svg id="anMainSvg" class="chart-svg main-chart-svg" viewBox="0 0 640 240" role="img" aria-label="收益分析曲线"></svg>
+            </div>
+          </div>
+
+          <div id="anKpiGrid" class="g4"></div>
+
+          <div class="panel">
+            <div class="panel-hd"><div class="panel-title">战果构成</div></div>
+            <div id="anStackBar" class="stack-bar"></div>
+            <div id="anStackLeg" class="stack-leg tnum"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd"><div class="panel-title">各场次对比</div></div>
+            <div class="tbl-wrap" id="anRoomTbl"></div>
+          </div>
+
+          <div class="g2">
+            <div class="panel">
+              <div class="panel-hd"><div class="panel-title">单局净利分布</div></div>
+              <svg id="anDistSvg" class="chart-svg dist-svg" viewBox="0 0 560 160"></svg>
+            </div>
+            <div class="panel">
+              <div class="panel-hd"><div class="panel-title">分时段收益</div></div>
+              <svg id="anHourSvg" class="chart-svg dist-svg" viewBox="0 0 560 160"></svg>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. CONTROL (PIN GATED EXTERNALLY, LAZY) ==================== -->
+      <section id="page-control" class="page" aria-label="操控">
+        <!-- Offline View -->
+        <div id="ctrlOffline" class="lock-box" hidden>
+          <h2 class="lock-title is-warn"><svg width="19" height="19"><use href="#ic-warn"/></svg><span>Mac 主机已离线</span></h2>
+          <p class="lock-desc" id="ctrlOfflineTxt">当前由 k50 服务器提供 24 小时缓存战况。Mac 恢复联网后，即可在此通过管理员 PIN 解锁远程操控。</p>
+        </div>
+
+        <!-- PIN Unlock View -->
+        <div id="ctrlLocked" class="lock-box" hidden>
+          <h2 class="lock-title"><svg width="18" height="18"><use href="#ic-lock"/></svg><span>公网只读模式</span></h2>
+          <p class="lock-desc">为防止他人误操作你的游戏，公网访问默认隐藏控制项并遮罩 UID。输入 6 位管理员 PIN 即可解锁 7 天远程操控。</p>
+          <form id="pinForm">
+            <input id="pinInput" class="pin-inp" type="password" inputmode="numeric" maxlength="16" autocomplete="one-time-code" placeholder="••••••" required>
+            <div id="pinErr" class="pin-err"></div>
+            <button id="pinSubmit" class="btn primary lg" type="submit" style="width:100%">
+              <svg width="16" height="16"><use href="#ic-unlock"/></svg><span>解锁远程操控</span>
+            </button>
+          </form>
+          <div class="dim" style="font-size:12px;margin-top:14px">PIN 位于 <span class="mono">data/.web_admin.json</span> · 局域网免密</div>
+        </div>
+
+        <!-- Unlocked Control Console -->
+        <div id="ctrlBody" style="display:flex;flex-direction:column;gap:14px;min-width:0" hidden>
+          <div id="remoteAuthBar" class="panel" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px" hidden>
+            <span style="font-size:12px;color:var(--volt);display:flex;align-items:center;gap:6px;font-weight:600">
+              <svg width="14" height="14"><use href="#ic-unlock"/></svg>公网管理员已解锁（Cookie 7 天有效）
+            </span>
+            <button id="btnLogout" class="btn sm danger">退出管理</button>
+          </div>
+
+          <div class="ctrl-split">
+            <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+              <div class="panel">
+                <div class="panel-hd">
+                  <div class="panel-title">托管总控</div>
+                  <button id="btnCtrlSync" class="btn sm icon-only" aria-label="刷新配置"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+                </div>
+                <button id="cRunBtn" class="btn primary lg" style="width:100%;margin-bottom:10px">启动实时托管</button>
+                <div class="g2" style="margin-bottom:10px">
+                  <button id="cScanBtn" class="btn">单次识图</button>
+                  <button id="cResetBtn" class="btn">重置本局</button>
+                </div>
+                <button id="cEstopBtn" class="btn danger" style="width:100%">紧急停止（停止并关闭自动点击）</button>
+              </div>
+
+              <div class="panel">
+                <div class="panel-hd"><div class="panel-title">自动化开关</div></div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">自动点击执行</div><div class="sw-sub">关闭后仅识图估价与决策提示</div></div>
+                  <button class="sw" id="swAutoClick" data-cfg="auto_click" role="switch" aria-checked="false" aria-label="自动点击执行"></button>
+                </div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">自动续局匹配</div><div class="sw-sub">结算/仓库后自动返回并匹配</div></div>
+                  <button class="sw" id="swAutoRequeue" data-cfg="auto_requeue" role="switch" aria-checked="false" aria-label="自动续局匹配"></button>
+                </div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">余额自动换场</div><div class="sw-sub">按下方升降场阈值自动切换</div></div>
+                  <button class="sw" id="swAutoRoom" data-cfg="auto_room_switch" role="switch" aria-checked="false" aria-label="余额自动换场"></button>
+                </div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">自动领每周奖励</div><div class="sw-sub">大厅「拍卖任务」有红点时自动点开一键领取</div></div>
+                  <button class="sw" id="swAutoRewards" data-cfg="auto_claim_rewards" role="switch" aria-checked="false" aria-label="自动领每周奖励"></button>
+                </div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">未收录红品自动发仓</div><div class="sw-sub">获拍且余额高于降场线时自动勾选缺藏红品发仓</div></div>
+                  <button class="sw" id="swAutoRed" data-cfg="auto_keep_red_collection" role="switch" aria-checked="false" aria-label="未收录红品自动发仓"></button>
+                </div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">云游戏防吞点击</div><div class="sw-sub">适配云·绝区零网络延迟补点</div></div>
+                  <button class="sw" id="swCloud" data-cfg="cloud_mode" role="switch" aria-checked="false" aria-label="云游戏防吞点击"></button>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-hd"><div class="panel-title">策略与止损</div></div>
+                <div class="field" style="margin-bottom:12px">
+                  <label>目标场次</label>
+                  <div id="cRoomChips" class="chip-wrap"></div>
+                  <label style="display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;color:var(--ink-3);cursor:pointer">
+                    <input id="cSyncCap" type="checkbox" checked style="accent-color:var(--volt)"> 切场时同步默认止损红线
+                  </label>
+                </div>
+                <div class="field" style="margin-bottom:12px">
+                  <label>风险风格</label>
+                  <div id="cRiskChips" class="chip-wrap"></div>
+                </div>
+                <div class="field" style="margin-bottom:12px">
+                  <label for="cBidder">我方竞拍人</label>
+                  <select id="cBidder" class="sel"></select>
+                </div>
+                <div class="field">
+                  <label for="cCap">单局止损红线（邦布币）</label>
+                  <div style="display:flex;gap:8px">
+                    <input id="cCap" class="inp tnum" type="number" step="50000" min="50000" max="100000000">
+                    <button id="cCapSave" class="btn primary sm" style="height:38px;padding:0 16px">应用</button>
+                  </div>
+                  <div class="chip-wrap" id="cCapPresets" style="margin-top:6px">
+                    <button class="chip sm" data-cap="500000">50万</button>
+                    <button class="chip sm" data-cap="1000000">100万</button>
+                    <button class="chip sm" data-cap="1500000">150万</button>
+                    <button class="chip sm" data-cap="2200000">220万</button>
+                    <button class="chip sm" data-cap="4000000">400万</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+              <div class="panel">
+                <div class="panel-hd"><div class="panel-title">远程快捷按键</div><span class="dim" style="font-size:11px">高危键需双击确认</span></div>
+                <div class="g3" id="macroPad">
+                  <button class="btn sm" data-reg="match_ready_btn">匹配</button>
+                  <button class="btn sm" data-reg="match_confirm_ready_btn">准备</button>
+                  <button class="btn sm" data-reg="bid_min_btn">最低出价</button>
+                  <button class="btn sm" data-reg="bid_plus_small_btn" id="mSmall">+小步</button>
+                  <button class="btn sm" data-reg="bid_plus_big_btn" id="mBig">+大步</button>
+                  <button class="btn sm" data-reg="bid_minus_btn">-减价</button>
+                  <button class="btn sm amber" data-reg="confirm_bid_btn" data-arm="1">确认出价</button>
+                  <button class="btn sm amber" data-reg="early_auction_btn" data-arm="1">提前竞拍</button>
+                  <button class="btn sm" data-reg="bid_alert_confirm_btn">弹窗确定</button>
+                  <button class="btn sm" data-reg="settlement_next_btn">结算下一步</button>
+                  <button class="btn sm" data-reg="settlement_skip_hint">跳过动画</button>
+                  <button class="btn sm" data-reg="warehouse_next_btn">仓库下一步</button>
+                  <button class="btn sm" data-reg="lobby_public_btn">选大众场</button>
+                  <button class="btn sm" data-reg="lobby_rising_btn">选新贵场</button>
+                  <button class="btn sm" data-reg="lobby_high_btn">选富豪场</button>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-hd"><div class="panel-title">升降场余额阈值</div></div>
+                <div class="g2" style="margin-bottom:10px">
+                  <div class="field"><label for="tRiseUp">升入新贵场</label><input id="tRiseUp" class="inp tnum" type="number" step="50000"></div>
+                  <div class="field"><label for="tRiseDn">降回大众场</label><input id="tRiseDn" class="inp tnum" type="number" step="50000"></div>
+                  <div class="field"><label for="tHighUp">升入富豪场</label><input id="tHighUp" class="inp tnum" type="number" step="100000"></div>
+                  <div class="field"><label for="tHighDn">降回新贵场</label><input id="tHighDn" class="inp tnum" type="number" step="100000"></div>
+                </div>
+                <button id="cThreshSave" class="btn sm" style="width:100%">保存升降场阈值</button>
+              </div>
+
+              <div class="panel">
+                <div class="panel-hd"><div class="panel-title">延迟与轮询调优</div></div>
+                <div style="display:flex;flex-direction:column;gap:12px">
+                  <div class="field">
+                    <label style="display:flex;justify-content:space-between"><span>云端延迟 RTT</span><span id="vRtt" class="mono volt">-- ms</span></label>
+                    <input id="sRtt" type="range" min="40" max="600" step="10">
+                  </div>
+                  <div class="field">
+                    <label style="display:flex;justify-content:space-between"><span>识图轮询间隔</span><span id="vPoll" class="mono volt">-- s</span></label>
+                    <input id="sPoll" type="range" min="0.2" max="2.0" step="0.05">
+                  </div>
+                  <div class="field">
+                    <label style="display:flex;justify-content:space-between"><span>动作冷却</span><span id="vCool" class="mono volt">-- s</span></label>
+                    <input id="sCool" type="range" min="0.5" max="4.0" step="0.1">
+                  </div>
+                  <button id="cTimingSave" class="btn sm">应用耗时参数</button>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-hd"><div class="panel-title">窗口与系统维护</div></div>
+                <div class="field" style="margin-bottom:10px">
+                  <label for="cWinSel">绑定游戏窗口</label>
+                  <select id="cWinSel" class="sel"></select>
+                </div>
+                <div class="g2" style="margin-bottom:12px">
+                  <button id="cWinRef" class="btn sm">刷新窗口</button>
+                  <button id="cWinFocus" class="btn sm">置前聚焦</button>
+                </div>
+                <div id="cPerms" class="chip-wrap" style="margin-bottom:10px"></div>
+                <div id="cLanIps" class="chip-wrap" style="margin-bottom:12px"></div>
+                <div class="g2">
+                  <a class="btn sm" href="/api/export.csv"><svg width="13" height="13"><use href="#ic-download"/></svg>导出 CSV</a>
+                  <button id="cReloadBtn" class="btn sm danger">热重载重启</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5. TOOLS (CATALOG / RED COLLECTION / CALC / LOGS, LAZY) ==================== -->
+      <section id="page-tools" class="page" aria-label="工具">
+        <div class="seg" id="toolSeg">
+          <button class="seg-btn active" data-sub="catalog">341 图鉴</button>
+          <button class="seg-btn" data-sub="redcol">红品图谱</button>
+          <button class="seg-btn" data-sub="calc">手动推演</button>
+          <button class="seg-btn" data-sub="logs">执行日志</button>
+        </div>
+
+        <!-- Sub: Red Collectible Progress (Tab-1 87 Slots) -->
+        <div id="tool-redcol" style="display:flex;flex-direction:column;gap:12px;min-width:0" hidden>
+          <div class="panel" style="display:flex;flex-direction:column;gap:10px">
+            <div class="panel-hd">
+              <div class="panel-title">收藏品红品图谱（仅第 1 页 · 共 87 格）</div>
+              <button id="btnRedRef" class="btn sm icon-only" aria-label="刷新图谱"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+            </div>
+            <div id="redStatsStrip" class="g4"></div>
+            <div id="redAutoBox" style="padding:9px 11px;border-radius:10px;background:var(--surf-2);border:1px solid var(--line);font-size:12px"></div>
+            <div class="chip-row" id="redFltChips">
+              <button class="chip sm active" data-rf="all">全部 (87)</button>
+              <button class="chip sm" data-rf="missing">只看还差 (缺)</button>
+              <button class="chip sm" data-rf="owned">已收录</button>
+              <button class="chip sm" data-rf="auto">自动入库</button>
+            </div>
+            <div id="redHint" class="dim" style="font-size:12px">仅保留「收藏品(第1页)」未收录红品，其余分类红品一律折现。本地/解锁后点任意格子可手动切换收录状态。</div>
+          </div>
+          <div id="redGrid" class="red-grid"></div>
+        </div>
+
+        <!-- Sub: Catalog -->
+        <div id="tool-catalog" style="display:flex;flex-direction:column;gap:12px;min-width:0">
+          <div class="panel" style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;gap:8px;min-width:0">
+              <div class="search-box">
+                <svg width="14" height="14"><use href="#ic-search"/></svg>
+                <input id="catSearch" class="inp" type="search" placeholder="搜编号 / 分类 / 形状 / 价格">
+              </div>
+              <select id="catSort" class="sel" style="width:128px;height:36px;padding:0 8px;flex-shrink:0" aria-label="图鉴排序">
+                <option value="vpt_desc">单格价值↓</option>
+                <option value="price_desc">总价↓</option>
+                <option value="price_asc">总价↑</option>
+                <option value="id_asc">编号↑</option>
+              </select>
+            </div>
+            <div class="chip-row" id="catRarChips"></div>
+            <div class="chip-row" id="catClsChips"></div>
+            <div class="chip-row" id="catShpChips"></div>
+            <div id="catCount" class="dim tnum" style="font-size:12px">点击加载图鉴...</div>
+          </div>
+          <div id="catGrid" class="cat-grid"></div>
+          <div id="catMoreWrap" style="text-align:center" hidden>
+            <button id="btnCatMore" class="btn sm">加载更多藏品</button>
+          </div>
+        </div>
+
+        <!-- Sub: Manual Calc -->
+        <div id="tool-calc" style="display:flex;flex-direction:column;gap:12px;min-width:0" hidden>
+          <div class="panel" style="display:flex;flex-direction:column;gap:10px">
+            <div class="panel-hd">
+              <div class="panel-title">离线 / 手动贝叶斯推演</div>
+              <button id="btnCalcDemo" class="btn sm">填入示例</button>
+            </div>
+            <div class="g3">
+              <div class="field"><label for="mRoom">场次</label><select id="mRoom" class="sel"><option>大众场</option><option>新贵场</option><option>富豪场</option></select></div>
+              <div class="field"><label for="mRisk">风格</label><select id="mRisk" class="sel"><option value="balanced">均衡推荐</option><option value="conservative">稳健保守</option><option value="aggressive">激进抢拍</option></select></div>
+              <div class="field"><label for="mBidder">竞拍人</label><select id="mBidder" class="sel"><option>通用</option><option>丽娜</option><option>妮可</option><option>比利</option><option>安比</option><option>猫又</option><option>格莉丝</option><option>本</option></select></div>
+            </div>
+            <div class="g4">
+              <div class="field"><label for="mBid">当前最高价</label><input id="mBid" class="inp tnum" type="number" value="400000" step="20000"></div>
+              <div class="field"><label for="mUsed">已出价次</label><input id="mUsed" class="inp tnum" type="number" value="0" min="0" max="5"></div>
+              <div class="field"><label for="mSec">剩余秒数</label><input id="mSec" class="inp tnum" type="number" value="12" min="1" max="120"></div>
+              <div class="field"><label for="mRow">最底行(1-10)</label><input id="mRow" class="inp tnum" type="number" placeholder="可选" min="1" max="10"></div>
+            </div>
+            <div class="field"><label for="mUi">游戏内估值区间（可选）</label><input id="mUi" class="inp" placeholder="例如：80万-150万"></div>
+            <div class="field"><label for="mClues">已知线索（每行一条）</label><textarea id="mClues" class="txta" placeholder="例如：&#10;包含2件S级藏品&#10;不含Z级藏品"></textarea></div>
+            <div class="field"><label for="mItems">已揭露物品（每行：形状 稀有度 分类）</label><textarea id="mItems" class="txta" placeholder="例如：&#10;2x2 S 潮玩&#10;1x2 A 音像"></textarea></div>
+            <button id="btnCalcRun" class="btn primary lg">开始贝叶斯推演</button>
+          </div>
+          <div id="calcResult" class="panel" hidden></div>
+        </div>
+
+        <!-- Sub: Logs -->
+        <div id="tool-logs" style="display:flex;flex-direction:column;gap:12px;min-width:0" hidden>
+          <div id="logLocked" class="lock-box" hidden>
+            <h2 class="lock-title"><svg width="18" height="18"><use href="#ic-lock"/></svg><span>诊断日志已保护</span></h2>
+            <p class="lock-desc">执行日志包含窗口与点击坐标信息，公网访问需先解锁管理员 PIN。</p>
+            <button class="btn primary" type="button" data-nav="control">前往输入 PIN</button>
+          </div>
+          <div id="logBody" class="panel" style="display:flex;flex-direction:column;gap:10px" hidden>
+            <div class="page-bar">
+              <div class="chip-row" id="logTypeChips">
+                <button class="chip sm active" data-lt="engine">引擎日志</button>
+                <button class="chip sm" data-lt="ui">HUD 事件</button>
+                <button class="chip sm" data-lf="warn">仅拦截/告警</button>
+                <button class="chip sm" data-lf="click">仅点击</button>
+              </div>
+              <button id="btnLogRef" class="btn sm icon-only" aria-label="刷新日志"><svg width="14" height="14"><use href="#ic-refresh"/></svg></button>
+            </div>
+            <div id="logList" class="log-list"><div class="empty-box">正在加载日志...</div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- Mobile Bottom Tab Bar -->
+<nav class="tabbar" aria-label="底部导航">
+  <button class="tab-btn active" data-nav="overview"><svg width="20" height="20"><use href="#ic-overview"/></svg><span>总览</span></button>
+  <button class="tab-btn" data-nav="live"><svg width="20" height="20"><use href="#ic-live"/></svg><span>实时</span></button>
+  <button class="tab-btn" data-nav="records"><svg width="20" height="20"><use href="#ic-records"/></svg><span>战绩</span></button>
+  <button class="tab-btn" data-nav="control"><svg width="20" height="20"><use href="#ic-control"/></svg><span>操控</span><span id="tabLockDot" class="lock-dot" hidden></span></button>
+  <button class="tab-btn" data-nav="tools"><svg width="20" height="20"><use href="#ic-tools"/></svg><span>工具</span></button>
+</nav>
+
+<!-- Settlement Shot Zoom Dialog -->
+<dialog id="shotDlg" class="fs-dlg">
+  <div class="fs-wrap">
+    <div class="fs-top">
+      <span id="shotTitle" style="font-size:13px;font-weight:600">结算实拍</span>
+      <button id="shotCloseBtn" class="btn sm icon-only" aria-label="关闭预览"><svg width="16" height="16"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="fs-stage">
+      <img id="shotImg" alt="结算实拍大图" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='16' height='9' fill='%23000'/%3E%3C/svg%3E">
+    </div>
+  </div>
+</dialog>
+
+<!-- Fullscreen Live Dialog -->
+<dialog id="fsDlg" class="fs-dlg">
+  <div class="fs-wrap">
+    <div class="fs-top">
+      <span id="fsTitle" style="font-size:13px;font-weight:600">实时全屏预览</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="fsTapBtn" class="chip sm" hidden>点屏操控</button>
+        <button id="fsCloseBtn" class="btn sm icon-only" aria-label="关闭全屏"><svg width="16" height="16"><use href="#ic-close"/></svg></button>
+      </div>
+    </div>
+    <div id="fsStage" class="fs-stage">
+      <img id="fsImg" alt="全屏实时画面" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='16' height='9' fill='%23000'/%3E%3C/svg%3E">
+    </div>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const BLANK_IMG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='16' height='9' fill='%2305070B'/%3E%3C/svg%3E";
+  const STAGES = [
+    { key: 'LOBBY', label: '大厅' },
+    { key: 'MATCH_CONFIRM', label: '确认' },
+    { key: 'PERSONAL_CLUE', label: '个人' },
+    { key: 'PUBLIC_CLUE', label: '公开' },
+    { key: 'RARE_CLUE_AUCTION', label: '稀有' },
+    { key: 'FINAL_AUCTION', label: '终局' },
+    { key: 'SETTLEMENT', label: '结算' },
+  ];
+  const OUT_COLOR = {
+    '获拍盈利': '#22C55E',
+    '弃标吃返还': '#38BDF8',
+    '弃标平局': '#64748B',
+    '入场费亏': '#FB923C',
+    '入场+线索': '#F97316',
+    '线索费亏': '#F59E0B',
+    '获拍亏损': '#F43F5E',
+  };
+  const OUT_TAG = {
+    '获拍盈利': 'g',
+    '弃标吃返还': 'c',
+    '弃标平局': '',
+    '入场费亏': 'a',
+    '入场+线索': 'a',
+    '线索费亏': 'a',
+    '获拍亏损': 'r',
+  };
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtInt = n => (n == null || Number.isNaN(+n)) ? '--' : Math.round(+n).toLocaleString('en-US');
+  const fmtSigned = n => {
+    if (n == null || Number.isNaN(+n)) return '--';
+    const v = Math.round(+n);
+    return (v > 0 ? '+' : '') + v.toLocaleString('en-US');
+  };
+  const fmtW = n => {
+    if (n == null || Number.isNaN(+n)) return '--';
+    const v = +n, av = Math.abs(v);
+    if (av >= 100000000) return (v / 1e8).toFixed(2) + '亿';
+    if (av >= 10000) return (v / 10000).toFixed(av >= 1000000 ? 0 : 1).replace(/\.0$/, '') + '万';
+    return Math.round(v).toLocaleString('en-US');
+  };
+  const fmtWSigned = n => {
+    if (n == null || Number.isNaN(+n)) return '--';
+    return (+n > 0 ? '+' : '') + fmtW(n);
+  };
+  const fmtTime = ts => {
+    if (!ts) return '未知时间';
+    const d = new Date(ts * 1000);
+    const p = x => String(x).padStart(2, '0');
+    return `${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  const fmtAgo = ts => {
+    if (!ts) return '';
+    const s = Math.max(0, Math.round(Date.now()/1000 - ts));
+    if (s < 60) return `${s}秒前`;
+    if (s < 3600) return `${Math.floor(s/60)}分钟前`;
+    if (s < 86400) return `${Math.floor(s/3600)}小时前`;
+    return `${Math.floor(s/86400)}天前`;
+  };
+  const roomCls = r => r === '富豪场' ? 'r-high' : r === '新贵场' ? 'r-rise' : 'r-pub';
+  const normShape = s => Array.isArray(s) ? `${s[0]}x${s[1]}` : String(s || '').replace(',', 'x');
+
+  const S = {
+    tab: 'overview',
+    recSub: 'list',
+    toolSub: 'catalog',
+    summary: null,
+    summaryBytes: 0,
+    lastSummaryAt: 0,
+    live: null,
+    liveAbort: null,
+    liveTimer: null,
+    frameTimer: null,
+    frameBusy: false,
+    frameMs: 1500,
+    frameHd: false,
+    showRoi: false,
+    tapMode: false,
+    selBoardId: null,
+    history: null,
+    historyVer: '',
+    historyLoading: false,
+    filtered: [],
+    recLimit: 60,
+    recView: 'card',
+    expandedSeq: new Set(),
+    collapsedSeq: new Set(),
+    liveShotSeq: null,
+    flt: { q: '', sort: 'seq_desc', room: 'all', out: 'all', time: 'all', mode: '', min: '', max: '' },
+    an: { range: 'all', room: 'all', mode: 'cum', pts: [] },
+    ctrl: null,
+    ctrlLoaded: false,
+    armed: new Map(),
+    catalog: null,
+    catLoading: false,
+    catLimit: 48,
+    catFlt: { q: '', sort: 'vpt_desc', rar: 'all', cls: 'all', shp: 'all', missOnly: false },
+    redCol: null,
+    redColLoading: false,
+    redFlt: 'all',
+    logs: null,
+    logMode: 'engine',
+    logFilter: 'all',
+    sumTimer: null,
+    toastTimer: null,
+  };
+
+  function toast(msg, kind = '') {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (kind ? ' ' + kind : '');
+    clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  function access() {
+    return (S.summary && S.summary.access) || { is_local: false, unlocked: false, auth_required: false, can_control: false, source: 'live' };
+  }
+  const canControl = () => Boolean(access().can_control && access().source !== 'cache');
+  const isOffline = () => access().source === 'cache';
+
+  /* ==================== API Helpers ==================== */
+  async function apiPost(url, body) {
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Phaethon-Control': '1' },
+      body: JSON.stringify(body || {}),
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (res.status === 401 && data.locked) {
+      if (S.summary && S.summary.access) {
+        S.summary.access.can_control = false;
+        S.summary.access.unlocked = false;
+        S.summary.access.auth_required = true;
+      }
+      syncAccessUi();
+      if (S.tab === 'control') renderControlGate();
+    }
+    return { status: res.status, ok: res.ok && data.ok !== false, data };
+  }
+
+  /* ==================== Navigation & Strict Lazy Loading ==================== */
+  function validTab(t) {
+    return ['overview', 'live', 'records', 'control', 'tools'].includes(t) ? t : 'overview';
+  }
+
+  function go(tab, updateHash = true) {
+    tab = validTab(tab);
+    const prev = S.tab;
+    S.tab = tab;
+    if (updateHash && location.hash !== '#' + tab) {
+      history.replaceState(null, '', '#' + tab);
+    }
+    document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + tab));
+    document.querySelectorAll('[data-nav]').forEach(b => {
+      if (b.classList.contains('tab-btn') || b.classList.contains('rail-btn')) {
+        b.classList.toggle('active', b.dataset.nav === tab);
+      }
+    });
+    if (prev === 'live' && tab !== 'live') stopLiveLoops();
+    if (tab === 'live') startLiveLoops();
+    if (tab === 'records') ensureHistory();
+    if (tab === 'control') ensureControl();
+    if (tab === 'tools') ensureToolSub(S.toolSub);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-nav]');
+    if (btn) {
+      e.preventDefault();
+      go(btn.dataset.nav);
+    }
+  });
+  window.addEventListener('hashchange', () => go(location.hash.slice(1), false));
+
+  /* ==================== 1. Summary Heartbeat (~1 KB) ==================== */
+  async function fetchSummary() {
+    if (document.hidden) return;
+    try {
+      const res = await fetch('/api/summary', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const txt = await res.text();
+      S.summaryBytes = txt.length;
+      S.summary = JSON.parse(txt);
+      S.lastSummaryAt = Date.now();
+      renderSummary();
+      // Only refresh history automatically if user is currently viewing #records and a new match landed
+      if (S.tab === 'records' && S.summary.results_ver && S.summary.results_ver !== S.historyVer) {
+        ensureHistory();
+      }
+      if (S.tab === 'control') renderControlGate();
+      if (S.tab === 'live' && isOffline()) stopLiveLoops(true);
+    } catch (_) {
+      $('statePill').className = 'state-pill is-off';
+      $('stateTxt').textContent = '重连中';
+    }
+  }
+
+  function startSummaryLoop() {
+    clearInterval(S.sumTimer);
+    fetchSummary();
+    S.sumTimer = setInterval(fetchSummary, 3000);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearInterval(S.sumTimer);
+      stopLiveLoops();
+    } else {
+      startSummaryLoop();
+      if (S.tab === 'live') startLiveLoops();
+    }
+  });
+
+  function syncAccessUi() {
+    const acc = access();
+    const ctrl = canControl();
+    const off = isOffline();
+    $('topRunBtn').hidden = !ctrl;
+    $('topLockBtn').hidden = ctrl || off || !acc.auth_required;
+    $('topCacheTag').hidden = !off;
+    $('railLockIco').hidden = !acc.auth_required || off;
+    $('tabLockDot').hidden = !acc.auth_required || off;
+    $('stageMaskBadge').hidden = ctrl || off;
+    $('btnTapMode').hidden = !ctrl;
+    $('fsTapBtn').hidden = !ctrl;
+    if (!ctrl && S.tapMode) setTapMode(false);
+    $('railModeTxt').textContent = off ? 'k50 缓存只读' : acc.is_local ? '局域网直连 · 可控' : acc.unlocked ? '公网管理员 · 已解锁' : '公网访客 · 只读';
+  }
+
+  function renderSummary() {
+    const d = S.summary;
+    if (!d) return;
+    const st = d.stats || {};
+    const acc = access();
+    const off = isOffline();
+    syncAccessUi();
+
+    // Top status pill
+    const pill = $('statePill');
+    if (off) {
+      pill.className = 'state-pill is-off';
+      $('stateTxt').textContent = 'Mac 离线';
+    } else if (d.running && d.auto_click) {
+      pill.className = 'state-pill is-auto';
+      $('stateTxt').textContent = '全自动';
+    } else if (d.running) {
+      pill.className = 'state-pill is-watch';
+      $('stateTxt').textContent = '仅识图';
+    } else {
+      pill.className = 'state-pill';
+      $('stateTxt').textContent = '已待机';
+    }
+
+    // Quick start/pause button
+    if (canControl()) {
+      const rb = $('topRunBtn');
+      rb.className = 'top-btn ' + (d.running ? 'danger' : 'primary');
+      rb.innerHTML = d.running
+        ? '<svg width="11" height="11"><use href="#ic-pause"/></svg><span>暂停</span>'
+        : '<svg width="11" height="11"><use href="#ic-play"/></svg><span>启动</span>';
+    }
+
+    // Offline banner
+    const ob = $('offlineBanner');
+    ob.hidden = !off;
+    if (off) {
+      const syncTxt = d.cached_at ? `最近同步 ${fmtTime(d.cached_at)}（${fmtAgo(d.cached_at)}）` : '显示最近缓存战绩';
+      $('offlineBannerTxt').textContent = `Mac 主机已离线 · ${syncTxt}`;
+    }
+
+    // Hero balance & session
+    const rm = d.room || '大众场';
+    const rmEl = $('ovRoom');
+    rmEl.textContent = rm;
+    rmEl.className = 'room-tag ' + roomCls(rm);
+    if (off) {
+      $('ovSess').textContent = d.cached_at ? `更新于 ${fmtAgo(d.cached_at)}` : '缓存快照';
+    } else if (d.session_count > 0) {
+      const sc = d.session_net > 0 ? 'pos' : d.session_net < 0 ? 'neg' : '';
+      $('ovSess').innerHTML = `本次 <span class="${sc}">${fmtSigned(d.session_net)}</span> · ${d.session_count} 局`;
+    } else {
+      $('ovSess').textContent = `在线 ${d.uptime_text || '--'}`;
+    }
+    $('ovBal').textContent = fmtInt(d.balance);
+
+    // Upgrade bar
+    const pw = $('ovProgWrap');
+    if (d.next_upgrade_room && d.next_upgrade_target && d.balance != null) {
+      pw.hidden = false;
+      const pct = Math.max(0, Math.min(100, (d.balance / d.next_upgrade_target) * 100));
+      const diff = Math.max(0, d.next_upgrade_target - d.balance);
+      $('ovProgFill').style.width = pct.toFixed(1) + '%';
+      $('ovProgL').textContent = diff > 0 ? `距${d.next_upgrade_room}还差 ${fmtInt(diff)}` : `已达${d.next_upgrade_room}门槛`;
+      $('ovProgR').textContent = `${pct.toFixed(1)}% · ${fmtW(d.next_upgrade_target)}`;
+    } else {
+      pw.hidden = true;
+    }
+
+    // 4 hairline KPIs
+    const net = st.net_sum || 0;
+    $('ovNet').textContent = fmtSigned(net);
+    $('ovNet').className = 'kpi-v tnum ' + (net > 0 ? 'pos' : net < 0 ? 'neg' : '');
+    $('ovNetSub').textContent = `峰值 ${fmtWSigned(st.best_profit)} / ${fmtWSigned(st.worst_profit)}`;
+
+    $('ovWL').textContent = `${st.won_cnt || 0} / ${st.lost_cnt || 0}`;
+    const winPct = st.total ? ((st.won_cnt || 0) / st.total * 100).toFixed(1) : '0.0';
+    $('ovWLSub').textContent = `共 ${st.total || 0} 局 · 获拍 ${winPct}%`;
+
+    const avg = st.avg_profit || 0;
+    $('ovAvg').textContent = fmtSigned(avg);
+    $('ovAvg').className = 'kpi-v tnum ' + (avg > 0 ? 'pos' : avg < 0 ? 'neg' : '');
+    $('ovAvgSub').textContent = `止损 ${fmtW(d.bid_cap)}`;
+
+    $('ovRate').textContent = `${(st.pos_rate || 0).toFixed(1)}%`;
+    $('ovRateSub').textContent = st.hourly_rate != null ? `${fmtWSigned(st.hourly_rate)}/h · ${st.matches_per_hour || 0}局/h` : '样本累计中';
+
+    // Live pulse card
+    const pc = $('ovPulse');
+    pc.classList.toggle('in-round', Boolean(d.in_round && !off));
+    const sec = Math.max(0, Number(d.seconds_left || 0));
+    const circ = 138.2;
+    const frac = (d.in_round && !off) ? Math.min(1, sec / 30) : (d.running && !off ? 1 : 0);
+    const arc = $('ovRingArc');
+    arc.setAttribute('stroke-dashoffset', (circ * (1 - frac)).toFixed(1));
+    arc.setAttribute('stroke', off ? 'var(--amber)' : d.in_round ? (sec <= 6 ? 'var(--red)' : 'var(--volt)') : d.running ? 'var(--cyan)' : 'var(--ink-3)');
+    $('ovRingNum').textContent = off ? 'OFF' : d.in_round ? `${Math.ceil(sec)}s` : d.running ? 'ON' : 'IDLE';
+    $('ovRingSub').textContent = off ? '离线' : d.in_round ? `R${d.round_num || 1}` : d.running ? '监听' : '待机';
+
+    const phChip = $('ovPhaseChip');
+    phChip.textContent = off ? '已离线' : (d.phase_cn || d.phase || '未知');
+    phChip.className = 'phase-chip' + (!off && d.in_round ? ' hot' : !off && d.running ? ' info' : '');
+    $('ovHeroTitle').textContent = off ? '等待 Mac 恢复联网' : (d.hero_title || '等待对局');
+    if (off) {
+      $('ovHeroDesc').textContent = '历史战绩与 341 图鉴仍可正常浏览';
+    } else if (d.val_brief && d.in_round) {
+      $('ovHeroDesc').textContent = `E[V] ${fmtW(d.val_brief.v_mean)} · B* ${fmtW(d.val_brief.b_star)}${d.curr_bid ? ' · 现价 ' + fmtW(d.curr_bid) : ''}`;
+    } else {
+      $('ovHeroDesc').textContent = d.hero_reason || '点击查看实时画面、估值与棋盘';
+    }
+
+    // Red collectible status bar on Overview (pure lightweight summary, zero images!)
+    const rc = d.red_collection;
+    if (rc && rc.total) {
+      $('ovRedProg').textContent = `已收 ${rc.owned}/${rc.total} · 还差 ${rc.missing}`;
+      $('ovRedProg').className = 'tag ' + (rc.missing > 0 ? 'r' : 'g') + ' tnum';
+      const ac = rc.auto_collected || 0;
+      const at = $('ovRedAutoTag');
+      at.hidden = ac <= 0;
+      at.textContent = `已自动发仓 ${ac} 件`;
+      if (rc.latest_kept) {
+        const lk = rc.latest_kept;
+        $('ovRedSub').textContent = `最近自动入库：${lk.label || lk.slot}${lk.est_price ? ' (' + fmtW(lk.est_price) + ')' : ''}${lk.ts ? ' · ' + fmtTime(lk.ts) : ''} · 点此看完整缺漏图谱`;
+      } else {
+        $('ovRedSub').textContent = '仅自动保留收藏品(第1页)未收录红品，其余红品折现 · 点此查看缺什么';
+      }
+    }
+
+    // Mini 20-match sparkline
+    renderSpark20(d.spark20 || []);
+
+    // Latest 3 matches
+    const l3 = d.latest3 || [];
+    const l3El = $('ovLatest3');
+    if (!l3.length) {
+      l3El.innerHTML = '<div class="empty-box">暂无对局记录</div>';
+    } else {
+      l3El.innerHTML = l3.map(m => {
+        const p = m.profit || 0;
+        const pc2 = p > 0 ? 'pos' : p < 0 ? 'neg' : 'mut';
+        const tc = OUT_TAG[m.outcome] || '';
+        const kr = Array.isArray(m.kept_red_items) ? m.kept_red_items : [];
+        return `<button class="recent-row" type="button" data-nav="records">
+          <div class="recent-l">
+            <span class="recent-seq mono">#${esc(m.seq)}</span>
+            <div class="recent-meta">
+              <div class="recent-out"><span class="tag ${tc}">${esc(m.outcome)}</span>${kr.length?`<span class="tag c">已发仓 ×${kr.length}</span>`:''}<span class="mut" style="font-size:12px">${esc(m.room)}</span></div>
+              <span class="recent-time tnum">${esc(fmtTime(m.ts))}${m.ts ? ' · ' + esc(fmtAgo(m.ts)) : ''}${kr.length ? ' · 入库 ' + esc(kr.map(x=>x.label||x.slot).join('、')) : ''}</span>
+            </div>
+          </div>
+          <span class="recent-p tnum ${pc2}">${fmtSigned(p)}</span>
+        </button>`;
+      }).join('');
+    }
+
+    const kb = (S.summaryBytes / 1024).toFixed(1);
+    $('ovFoot').textContent = off
+      ? `k50 离线缓存 · 摘要 ${kb} KB · 其他页面按需加载`
+      : `按需加载 · 总览摘要 ${kb} KB · 每 3s 心跳`;
+    $('railSyncTxt').textContent = `摘要 ${kb} KB · ${new Date().toTimeString().slice(0,8)}`;
+
+    // Sync lightweight fields on Live tab if open
+    if (S.tab === 'live') renderLiveFromSummary();
+  }
+
+  function renderSpark20(arr) {
+    const svg = $('ovSparkSvg');
+    if (!arr.length) {
+      svg.innerHTML = '<text x="280" y="52" text-anchor="middle" fill="#8595AE" font-size="13">暂无近期对局走势</text>';
+      return;
+    }
+    const W = 560, H = 96, padX = 8, padT = 25, padB = 10;
+    const cum = [];
+    let acc = 0;
+    for (const v of arr) { acc += (+v || 0); cum.push(acc); }
+    const mn = Math.min(0, ...cum), mx = Math.max(0, ...cum);
+    const span = Math.max(1, mx - mn);
+    const xAt = i => padX + (arr.length === 1 ? (W - padX*2)/2 : (i / (arr.length - 1)) * (W - padX*2));
+    const yAt = v => H - padB - ((v - mn) / span) * (H - padT - padB);
+    const y0 = yAt(0);
+
+    // Subtle single-match bars near zero baseline
+    const maxAbs = Math.max(1, ...arr.map(v => Math.abs(+v || 0)));
+    const bw = Math.max(4, Math.min(14, (W - padX*2) / Math.max(1, arr.length) - 6));
+    let bars = '';
+    arr.forEach((v, i) => {
+      const x = xAt(i) - bw/2;
+      const bh = Math.max(2, (Math.abs(+v) / maxAbs) * 24);
+      const y = v >= 0 ? y0 - bh : y0;
+      const col = v >= 0 ? 'rgba(34,197,94,.24)' : 'rgba(244,63,94,.26)';
+      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${col}"/>`;
+    });
+
+    const pts = cum.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+    const area = `M${xAt(0).toFixed(1)},${y0.toFixed(1)} ` + cum.map((v, i) => `L${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ') + ` L${xAt(cum.length-1).toFixed(1)},${y0.toFixed(1)} Z`;
+    const isPos = acc >= 0;
+    const stroke = isPos ? '#D4FF00' : '#F43F5E';
+    const lx = xAt(cum.length - 1), ly = yAt(acc);
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="spGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${stroke}" stop-opacity=".22"/>
+          <stop offset="100%" stop-color="${stroke}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <line x1="${padX}" y1="${y0.toFixed(1)}" x2="${W-padX}" y2="${y0.toFixed(1)}" stroke="rgba(255,255,255,.12)" stroke-dasharray="3 4"/>
+      ${bars}
+      <path d="${area}" fill="url(#spGrad)"/>
+      <polyline points="${pts}" fill="none" stroke="${stroke}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="4" fill="${stroke}"/>
+      <text x="${padX}" y="12" fill="#8595AE" font-size="11">近 ${arr.length} 局累计</text>
+      <text x="${W-padX}" y="12" text-anchor="end" fill="${stroke}" font-size="12" font-weight="700">${esc(fmtSigned(acc))}</text>
+    `;
+  }
+
+  $('ovPulse').addEventListener('click', () => go('live'));
+  $('topLockBtn').addEventListener('click', () => go('control'));
+  $('topRunBtn').addEventListener('click', async () => {
+    const running = Boolean(S.summary && S.summary.running);
+    const r = await apiPost('/api/control', { action: running ? 'stop' : 'start' });
+    toast(r.data.message || r.data.error || '操作完成', r.ok ? 'ok' : 'err');
+    fetchSummary();
+  });
+
+  /* ==================== 2. LIVE TAB (STRICT LAZY) ==================== */
+  function startLiveLoops() {
+    stopLiveLoops();
+    if (isOffline()) {
+      $('stageEmpty').hidden = false;
+      $('stageEmptyTxt').textContent = 'Mac 主机当前离线，无法拉取实时画面与盘面';
+      return;
+    }
+    renderLiveFromSummary();
+    fetchLiveDetail();
+    S.liveTimer = setInterval(fetchLiveDetail, 1800);
+    if (S.frameMs > 0) {
+      fetchFrame(false);
+      S.frameTimer = setInterval(() => fetchFrame(false), S.frameMs);
+    }
+  }
+
+  function stopLiveLoops(keepOfflineMsg = false) {
+    clearInterval(S.liveTimer); S.liveTimer = null;
+    clearInterval(S.frameTimer); S.frameTimer = null;
+    if (S.liveAbort) { try { S.liveAbort.abort(); } catch (_) {} S.liveAbort = null; }
+    if (!keepOfflineMsg && S.tab !== 'live' && !$('fsDlg').open) {
+      $('liveImg').src = BLANK_IMG;
+      $('stageEmpty').hidden = false;
+      $('stageEmptyTxt').textContent = '离开实时页已自动停止拉取画面';
+    }
+  }
+
+  async function fetchLiveDetail() {
+    if (document.hidden || S.tab !== 'live' || isOffline()) return;
+    if (S.liveAbort) { try { S.liveAbort.abort(); } catch (_) {} }
+    const ac = new AbortController();
+    S.liveAbort = ac;
+    try {
+      const res = await fetch('/api/live_detail', { credentials: 'same-origin', cache: 'no-store', signal: ac.signal });
+      if (!res.ok) return;
+      S.live = await res.json();
+      renderLiveDetail();
+    } catch (_) {}
+  }
+
+  function fetchFrame(forceLive = false) {
+    if (document.hidden || (S.tab !== 'live' && !$('fsDlg').open) || isOffline() || S.frameBusy) return;
+    S.frameBusy = true;
+    const url = `/api/frame.jpg?q=${S.frameHd ? 'hd' : 'sd'}${forceLive ? '&live=1' : ''}&t=${Date.now()}`;
+    const loader = new Image();
+    loader.onload = () => {
+      S.frameBusy = false;
+      if (S.tab === 'live' || $('fsDlg').open) {
+        $('liveImg').src = url;
+        $('stageEmpty').hidden = true;
+        if ($('fsDlg').open) $('fsImg').src = url;
+      }
+    };
+    loader.onerror = () => {
+      S.frameBusy = false;
+      $('stageEmpty').hidden = false;
+      $('stageEmptyTxt').textContent = isOffline() ? 'Mac 主机已离线' : '暂未捕获到游戏画面';
+    };
+    loader.src = url;
+  }
+
+  function renderLiveFromSummary() {
+    const d = S.summary;
+    if (!d) return;
+    $('stagePhaseBadge').textContent = d.phase_cn || d.phase || '实时';
+    $('fsTitle').textContent = `${d.room || ''} · ${d.phase_cn || ''}`;
+
+    // Stepper
+    const ph = d.phase === 'WAREHOUSE_MODAL' ? 'SETTLEMENT' : d.phase;
+    const idx = STAGES.findIndex(s => s.key === ph);
+    $('stepper').innerHTML = STAGES.map((st, i) => {
+      const cls = i === idx ? 'curr' : (idx > -1 && i < idx ? 'done' : '');
+      return `<div class="step ${cls}"><div class="bar"></div><span>${st.label}</span></div>`;
+    }).join('');
+
+    // Bid ammo (5 pips)
+    const used = Math.max(0, Math.min(5, d.my_bids_used || 0));
+    $('ammoRow').innerHTML = `<span class="dim" style="font-size:11px;margin-right:3px">弹药 ${5-used}/5</span>` +
+      Array.from({ length: 5 }, (_, i) => `<span class="ammo-pip ${i < used ? 'used' : ''}"></span>`).join('');
+
+    $('lvDecTitle').textContent = d.hero_title || '--';
+    $('lvDecReason').textContent = d.hero_reason || '--';
+    const act = d.hero_action || '';
+    const dt = $('lvDecTag');
+    dt.textContent = d.hero_label || d.phase_cn || '--';
+    dt.className = 'tag ' + (act === 'BID' || act === 'BUY' ? 'v' : act === 'BAIT' ? 'a' : act === 'FOLD' ? 'r' : 'c');
+
+    $('lvCurrBid').textContent = d.curr_bid ? fmtInt(d.curr_bid) : '0';
+    $('lvCurrBid').className = 'v tnum ' + (d.am_highest ? 'volt' : '');
+    $('lvStagedBid').textContent = d.staged_bid ? fmtInt(d.staged_bid) : '--';
+    const ef = d.entry_fee != null ? d.entry_fee : ({'新贵场':50000,'富豪场':100000}[d.room] || 0);
+    const cc = d.clue_cost != null ? d.clue_cost : Math.max(0, (d.sunk_cost || 0) - ef);
+    $('lvSunk').textContent = ef > 0 ? `${fmtW(ef)} + ${fmtW(cc)}` : fmtInt(cc);
+    $('lvTimer').textContent = d.in_round ? `${Math.ceil(d.seconds_left || 0)}s · R${d.round_num || 1}` : '等待';
+  }
+
+  function renderLiveDetail() {
+    const ld = S.live;
+    if (!ld) return;
+    const val = ld.valuation;
+    const bd = ld.bid_decision;
+    const live = ld.live || {};
+
+    // Warnings
+    const wEl = $('lvDecWarns');
+    const warns = (bd && bd.warnings) || [];
+    wEl.hidden = !warns.length;
+    wEl.innerHTML = warns.map(w => `<span class="tag a">${esc(w)}</span>`).join('');
+
+    // UI Range pill
+    const ur = $('lvUiRange');
+    if (live.ui_min != null || live.ui_max != null) {
+      ur.hidden = false;
+      ur.textContent = `面板 ${fmtW(live.ui_min)} ~ ${fmtW(live.ui_max)}`;
+    } else {
+      ur.hidden = true;
+    }
+
+    // Histogram
+    renderHistogram($('valHistSvg'), val, ld.curr_bid || 0);
+    if (val) {
+      $('lvQuants').innerHTML = [
+        ['P10', fmtW(val.p10), ''],
+        ['P25', fmtW(val.p25), ''],
+        ['E[V]', fmtW(val.v_mean), 'cyan'],
+        ['B*', fmtW(val.b_star), 'volt'],
+        ['P90', fmtW(val.p90), ''],
+      ].map(([k, v, c]) => `<div class="quant-item"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+      $('lvUnc').textContent = `${(val.uncertainty * 100).toFixed(1)}% · ${Math.round(val.ess || 0)}`;
+      $('lvTiles').textContent = val.estimated_tiles ? `${val.estimated_tiles[0]} ~ ${val.estimated_tiles[1]} 格` : '--';
+      $('lvJackpot').textContent = `${(val.prob_jackpot_4m * 100).toFixed(1)}%`;
+      $('lvAssassin').textContent = `${(val.prob_z_assassin * 100).toFixed(1)}%`;
+      const nEl = $('lvValNotes');
+      nEl.hidden = !(val.notes && val.notes.length);
+      nEl.textContent = (val.notes || []).join(' · ');
+    } else {
+      $('lvQuants').innerHTML = '';
+      $('lvUnc').textContent = '--'; $('lvTiles').textContent = '--';
+      $('lvJackpot').textContent = '--'; $('lvAssassin').textContent = '--';
+      $('lvValNotes').hidden = true;
+    }
+
+    // 12x10 Board
+    const b = ld.board || { items: [], rarity_counts: {}, revealed_tiles: 0 };
+    $('lvBoardMeta').textContent = `已揭 ${b.revealed_tiles || 0}/120 格 · ${(b.items || []).length} 件`;
+    const rc = b.rarity_counts || {};
+    $('boardRarRow').innerHTML = ['Z','S','A','B','C','?'].filter(k => rc[k] > 0)
+      .map(k => `<span class="tag ${k==='Z'?'r':k==='S'?'a':k==='B'?'c':''}">${k} ×${rc[k]}</span>`).join('') || '<span class="dim" style="font-size:12px">当前未进入棋盘识别阶段</span>';
+
+    const grid = $('boardGrid');
+    const items = (b.items || []).filter(it => it.row != null && it.col != null);
+    let html = '';
+    for (let i = 0; i < 120; i++) {
+      const br = Math.floor(i / 12) + 1, bc = (i % 12) + 1;
+      html += `<div class="board-bg-cell" style="grid-row:${br};grid-column:${bc}"></div>`;
+    }
+    for (const it of items) {
+      const rCls = 'rar-' + (['Z','S','A','B','C'].includes(it.rarity) ? it.rarity : 'U');
+      const sel = S.selBoardId === it.id ? ' sel' : '';
+      const dash = it.is_dashed ? ' is-dashed' : '';
+      const bw = Math.max(1, Math.min(12 - it.col, Number(it.w) || 1));
+      const bh = Math.max(1, Math.min(10 - it.row, Number(it.h) || 1));
+      const shpTag = (bw > 1 || bh > 1) ? `<span class="bi-shp tnum">${bw}×${bh}</span>` : '';
+      const inner = it.icon_file
+        ? `<img src="/api/icon/${esc(it.icon_file)}" alt="${esc(it.rarity)}" loading="lazy" decoding="async">`
+        : `<span>${esc(it.rarity)}</span>${shpTag}`;
+      html += `<button type="button" class="board-item ${rCls}${dash}${sel}" data-bid="${it.id}" style="grid-column:${it.col+1}/span ${bw};grid-row:${it.row+1}/span ${bh}" aria-label="物品 ${esc(it.shape)} ${esc(it.rarity)}">${inner}</button>`;
+    }
+    grid.innerHTML = html;
+    renderBoardDetail(items);
+
+    // Clues
+    const cl = ld.clues || { candidates: [], accumulated: [] };
+    const cands = cl.candidates || [];
+    const acc = cl.accumulated || [];
+    $('lvClueCnt').textContent = `${acc.length} 条已累计`;
+    if (!cands.length) {
+      $('lvClueCands').innerHTML = '<div class="dim" style="font-size:12px">当前无候选线索卡</div>';
+    } else {
+      const ctrl = canControl();
+      $('lvClueCands').innerHTML = cands.map(c => {
+        const stars = c.star_grade ? '★'.repeat(Math.min(5, c.star_grade)) : '';
+        const reg = `clue_btn_${c.index + 1}`;
+        return `<div class="clue-card ${c.is_target ? 'target' : ''}">
+          <div class="clue-info">
+            <div class="clue-title">${esc(c.title || '候选线索 #' + (c.index+1))}</div>
+            <div class="clue-meta tnum">
+              ${stars ? `<span class="amber">${stars}</span>` : ''}
+              <span>费用 ${fmtInt(c.cost)}</span>
+              ${c.is_target ? '<span class="tag v">AI 推荐</span>' : ''}
+              ${c.is_leading ? '<span class="tag c">领先中</span>' : ''}
+            </div>
+          </div>
+          ${ctrl ? `<button class="btn sm ${c.is_target ? 'primary' : ''}" data-clue-reg="${reg}">购买</button>` : ''}
+        </div>`;
+      }).join('');
+    }
+    $('lvClueAcc').innerHTML = acc.map(t => `<span class="tag">${esc(t)}</span>`).join('');
+
+    // Raw OCR
+    const ocr = live.raw_ocr || {};
+    const keys = Object.keys(ocr);
+    $('lvRawOcr').textContent = keys.length ? keys.map(k => `${k}: ${ocr[k]}`).join('\n') : '暂无识别文本';
+
+    // Historical & Live Auction Prices
+    renderLiveBidHistory();
+
+    // ROI Overlay
+    renderRoiOverlay(ld.calibration_regions || {});
+  }
+
+  const shotDlg = $('shotDlg');
+  function openShotPreview(src, title) {
+    if (!src || !shotDlg) return;
+    $('shotTitle').textContent = title || '结算实拍';
+    $('shotImg').src = src;
+    if (typeof shotDlg.showModal === 'function') shotDlg.showModal();
+  }
+  $('shotCloseBtn').addEventListener('click', () => { if (shotDlg.open) shotDlg.close(); });
+  shotDlg.addEventListener('click', e => { if (e.target === shotDlg) shotDlg.close(); });
+
+  let liveBidScope = 'room';
+  $('lvBidScopeBtns').addEventListener('click', e => {
+    const b = e.target.closest('[data-scope]'); if (!b) return;
+    liveBidScope = b.dataset.scope;
+    $('lvBidScopeBtns').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderLiveBidHistory();
+  });
+  $('lvBidHistPanel').addEventListener('click', e => {
+    const z = e.target.closest('[data-shot-src]');
+    if (z) { openShotPreview(z.dataset.shotSrc, z.dataset.shotTitle); return; }
+    const rowEl = e.target.closest('[data-pick-shot]');
+    if (rowEl) {
+      S.liveShotSeq = Number(rowEl.dataset.pickShot);
+      renderLiveBidHistory();
+    }
+  });
+
+  function renderLiveBidHistory() {
+    const ld = S.live;
+    if (!ld) return;
+    const nowBox = $('lvLiveBidNow');
+    const shotBox = $('lvLastShotBox');
+    const avgBox = $('lvBidAvgStrip');
+    const listBox = $('lvBidHistList');
+
+    // 1. Live current-match bids strip
+    const lb = (ld.live_bids && ld.live_bids.leaderboard) || [];
+    const mb = (ld.live_bids && ld.live_bids.my_bids) || [];
+    if (lb.length || mb.length) {
+      nowBox.hidden = false;
+      const lbHtml = lb.map(x => `<span class="tag ${x.is_self?'v':(x.rank===1?'y':'')}" style="margin-right:4px">${esc(x.player||('#'+x.rank))}${x.is_self?'(我)':''} ${fmtW(x.bid)}</span>`).join('');
+      const mbHtml = mb.length ? `<div class="dim tnum" style="font-size:12px;margin-top:4px">本局我方出价：${mb.map(fmtW).join(' → ')}</div>` : '';
+      nowBox.innerHTML = `<div class="dim" style="font-size:12px;margin-bottom:4px">本局实时竞价榜</div><div class="chip-wrap tnum">${lbHtml || '<span class="dim">暂无报价</span>'}</div>${mbHtml}`;
+    } else {
+      nowBox.hidden = true;
+    }
+
+    // 2. Recent historical auction prices
+    const allRec = ld.recent_bid_history || [];
+    const curRoom = (S.summary && S.summary.room) || ld.room || '大众场';
+    const rows = (liveBidScope === 'room') ? allRec.filter(r => r.room === curRoom) : allRec;
+    if (!rows.length) {
+      shotBox.hidden = true;
+      avgBox.hidden = true;
+      listBox.innerHTML = `<div class="dim" style="font-size:12px">暂无${liveBidScope==='room'?esc(curRoom):''}历史竞拍记录</div>`;
+      return;
+    }
+
+    // Default-visible settlement screenshot card (selected match or latest with screenshot)
+    const shotRows = rows.filter(r => r.settlement_shot);
+    const chosen = (S.liveShotSeq && shotRows.find(r => r.seq === S.liveShotSeq)) || shotRows[0] || allRec.find(r => r.settlement_shot);
+    if (chosen && chosen.settlement_shot) {
+      const sUrl = `/api/settlement_shot/${encodeURIComponent(chosen.settlement_shot)}`;
+      const err = (chosen.box_value != null && chosen.model_v_mean != null) ? (chosen.model_v_mean - chosen.box_value) : null;
+      const errPct = (err != null && chosen.box_value > 0) ? ` (${(err / chosen.box_value * 100).toFixed(1)}%)` : '';
+      const fb = Array.isArray(chosen.final_bids) ? chosen.final_bids : [];
+      shotBox.hidden = false;
+      shotBox.innerHTML = `
+        <button type="button" class="settle-shot-btn" data-shot-src="${sUrl}" data-shot-title="#${chosen.seq} ${esc(chosen.room)} 结算实拍" aria-label="放大查看第${chosen.seq}局结算图">
+          <img src="${sUrl}" alt="#${chosen.seq} 结算实拍" loading="lazy" decoding="async">
+        </button>
+        <div class="tnum" style="display:flex;flex-direction:column;gap:5px;font-size:12px;min-width:0">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <span><span class="mono dim">#${chosen.seq}</span> <span class="tag ${OUT_TAG[chosen.outcome]||''}">${esc(chosen.outcome)}</span></span>
+            <span class="${chosen.profit>0?'pos':chosen.profit<0?'neg':'mut'}" style="font-weight:700">${fmtSigned(chosen.profit||0)}</span>
+          </div>
+          <div><span class="dim">程序估价：</span><strong>${chosen.model_v_mean!=null?fmtInt(chosen.model_v_mean):'--'}</strong>${chosen.model_b_star!=null?' <span class="dim">(上限 '+fmtW(chosen.model_b_star)+')</span>':''}</div>
+          <div><span class="dim">盲盒真值：</span><strong>${chosen.box_value!=null?fmtInt(chosen.box_value):'--'}</strong></div>
+          <div><span class="dim">估价偏差：</span><span class="${err!=null&&Math.abs(err)/(chosen.box_value||1)<=0.15?'pos':'mut'}">${err!=null?fmtSigned(err)+errPct:'--'}</span></div>
+          ${(chosen.ui_min_value!=null&&chosen.ui_max_value!=null)?`<div><span class="dim">参考区间：</span>${fmtW(chosen.ui_min_value)} ~ ${fmtW(chosen.ui_max_value)}</div>`:''}
+          ${fb.length?`<div style="border-top:1px solid var(--line);padding-top:4px;margin-top:2px"><span class="dim">4人叫价：</span>${fb.map(x=>`${esc(x.player||'?')}${x.is_self?'(我)':''} ${fmtW(x.bid)}`).join(' · ')}</div>`:''}
+        </div>`;
+    } else {
+      shotBox.hidden = true;
+    }
+
+    const winPrices = rows.map(r => r.winner_bid || r.winner_cost).filter(v => v != null && v > 0);
+    const boxVals = rows.map(r => r.box_value).filter(v => v != null && v > 0);
+    if (winPrices.length || boxVals.length) {
+      const avgWin = winPrices.length ? winPrices.reduce((a,b)=>a+b,0) / winPrices.length : null;
+      const maxWin = winPrices.length ? Math.max(...winPrices) : null;
+      const avgBoxVal = boxVals.length ? boxVals.reduce((a,b)=>a+b,0) / boxVals.length : null;
+      avgBox.hidden = false;
+      avgBox.innerHTML = [
+        ['近期成交均价', avgWin!=null ? fmtW(avgWin) : '--', 'volt'],
+        ['近期真值均价', avgBoxVal!=null ? fmtW(avgBoxVal) : '--', 'cyan'],
+        ['最高成交价', maxWin!=null ? fmtW(maxWin) : '--', ''],
+      ].map(([k,v,c]) => `<div class="stat-box"><div class="k">${k}</div><div class="v tnum ${c}" style="font-size:14px">${v}</div></div>`).join('');
+    } else {
+      avgBox.hidden = true;
+    }
+
+    listBox.innerHTML = rows.slice(0, 12).map(r => {
+      const p = r.profit || 0;
+      const winP = r.winner_bid != null ? fmtW(r.winner_bid) : (r.winner_cost != null ? fmtW(r.winner_cost) : '--');
+      const winSub = (r.winner_bid != null && r.winner_cost != null && r.winner_cost !== r.winner_bid) ? ` (花${fmtW(r.winner_cost)})` : '';
+      const boxTxt = r.box_value != null ? fmtW(r.box_value) : '--';
+      const estTxt = r.model_v_mean != null ? fmtW(r.model_v_mean) : '--';
+      const fb = Array.isArray(r.final_bids) ? r.final_bids : [];
+      const fbStr = fb.length
+        ? fb.map(x => `${esc(x.player||'?')}${x.is_self?'(我)':''} ${fmtW(x.bid)}`).join(' · ')
+        : (Array.isArray(r.my_bids) && r.my_bids.length ? `我方 ${r.my_bids.map(fmtW).join('→')}` : '');
+      const hasShot = !!r.settlement_shot;
+      const isSel = chosen && chosen.seq === r.seq && hasShot;
+      return `<div class="tnum" ${hasShot?`data-pick-shot="${r.seq}" style="cursor:pointer;padding:7px 9px;border-radius:8px;background:var(--bg-2);border:1px solid ${isSel?'var(--volt)':'var(--line)'};display:flex;flex-direction:column;gap:3px"`:`style="padding:7px 9px;border-radius:8px;background:var(--bg-2);border:1px solid var(--line);display:flex;flex-direction:column;gap:3px"`}>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <div style="display:flex;align-items:center;gap:5px;min-width:0">
+            <span class="mono dim" style="font-size:12px">#${r.seq}</span>
+            <span class="tag ${OUT_TAG[r.outcome]||''}">${esc(r.outcome)}</span>
+            ${hasShot?'<span class="tag c">有图</span>':''}
+            ${liveBidScope==='all'?`<span class="dim" style="font-size:12px">${esc(r.room)}</span>`:''}
+          </div>
+          <span class="${p>0?'pos':p<0?'neg':'mut'}" style="font-weight:700;font-size:12px">${fmtSigned(p)}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px">
+          <span><span class="dim">成交 </span><strong class="volt">${winP}</strong><span class="dim" style="font-size:12px">${winSub}</span></span>
+          <span><span class="dim">真值 </span><strong>${boxTxt}</strong></span>
+          <span><span class="dim">估价 </span>${estTxt}</span>
+        </div>
+        ${fbStr ? `<div class="dim" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${fbStr}</div>` : ''}
+      </div>`;
+    }).join('');
+  }
+
+  function renderBoardDetail(items) {
+    const el = $('boardDetail');
+    const it = items.find(x => x.id === S.selBoardId);
+    if (!it) { el.hidden = true; return; }
+    el.hidden = false;
+    el.innerHTML = `
+      ${it.icon_file ? `<img src="/api/icon/${esc(it.icon_file)}" alt="">` : ''}
+      <div style="min-width:0;flex:1">
+        <div style="font-weight:700;font-size:13px">${esc(it.rarity)} 级 · ${esc(it.category || '未知分类')} · ${it.is_dashed ? '虚线单格提示' : esc(it.shape)}</div>
+        <div class="dim tnum" style="margin-top:2px">位置 (${it.row+1}行, ${it.col+1}列)${it.exact_item_id ? ` · #${it.exact_item_id}` : ''}${it.exact_price != null ? ` · 真值 ${fmtInt(it.exact_price)}` : ''}</div>
+      </div>
+    `;
+  }
+
+  function renderHistogram(svg, val, currBid) {
+    if (!val || !val.histogram || !val.histogram.bins || !val.histogram.bins.length) {
+      svg.innerHTML = '<text x="280" y="90" text-anchor="middle" fill="#8595AE" font-size="13">对局开始后显示 28-bin 后验分布</text>';
+      return;
+    }
+    const { lo, hi, bins } = val.histogram;
+    const W = 560, H = 172, pL = 14, pR = 14, pT = 26, pB = 26;
+    const uw = W - pL - pR, uh = H - pT - pB;
+    const span = Math.max(1, hi - lo);
+    const xOf = v => pL + Math.max(0, Math.min(1, (v - lo) / span)) * uw;
+    const bw = uw / bins.length;
+
+    let bars = '';
+    bins.forEach((b, i) => {
+      const mid = lo + ((i + 0.5) / bins.length) * span;
+      const bh = Math.max(1.5, b * uh);
+      const x = pL + i * bw + 1;
+      const y = pT + uh - bh;
+      const fill = val.b_star && mid >= val.b_star ? 'rgba(56,189,248,.62)' : 'rgba(212,255,0,.38)';
+      bars += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw-2).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}"/>`;
+    });
+
+    const markers = [
+      { v: val.v_mean, c: '#38BDF8', lbl: 'E[V]', dy: 14 },
+      { v: val.b_star, c: '#D4FF00', lbl: 'B*', dy: 14 },
+      ...(currBid > 0 ? [{ v: currBid, c: '#F43F5E', lbl: '现价', dy: 24 }] : []),
+    ];
+    let mSvg = '';
+    for (const m of markers) {
+      if (m.v == null) continue;
+      const x = xOf(m.v);
+      mSvg += `<line x1="${x.toFixed(1)}" y1="${pT-4}" x2="${x.toFixed(1)}" y2="${pT+uh}" stroke="${m.c}" stroke-width="1.8" stroke-dasharray="3 3"/>
+               <text x="${Math.max(28, Math.min(W-28, x)).toFixed(1)}" y="${m.dy}" text-anchor="middle" fill="${m.c}" font-size="11" font-weight="700">${m.lbl}</text>`;
+    }
+
+    svg.innerHTML = `
+      <line x1="${pL}" y1="${pT+uh}" x2="${W-pR}" y2="${pT+uh}" stroke="rgba(255,255,255,.15)"/>
+      ${bars}${mSvg}
+      <text x="${pL}" y="${H-7}" fill="#8595AE" font-size="11">${esc(fmtW(lo))}</text>
+      <text x="${W/2}" y="${H-7}" text-anchor="middle" fill="#8595AE" font-size="11">${esc(fmtW((lo+hi)/2))}</text>
+      <text x="${W-pR}" y="${H-7}" text-anchor="end" fill="#8595AE" font-size="11">${esc(fmtW(hi))}</text>
+    `;
+  }
+
+  function renderRoiOverlay(regs) {
+    const svg = $('roiSvg');
+    svg.hidden = !S.showRoi;
+    if (!S.showRoi) return;
+    const W = 1000, H = 562.5;
+    svg.innerHTML = Object.entries(regs).map(([k, r]) => {
+      if (!Array.isArray(r) || r.length < 4) return '';
+      const [x, y, w, h] = r;
+      return `<rect x="${x*W}" y="${y*H}" width="${w*W}" height="${h*H}" fill="rgba(212,255,0,.06)" stroke="#D4FF00" stroke-width="1.4"/>
+              <text x="${x*W+3}" y="${Math.max(12, y*H+12)}" fill="#D4FF00" font-size="10">${esc(k.replace(/_btn$/,''))}</text>`;
+    }).join('');
+  }
+
+  function setTapMode(on) {
+    S.tapMode = Boolean(on && canControl());
+    $('stageBox').classList.toggle('tap-on', S.tapMode);
+    $('btnTapMode').classList.toggle('active', S.tapMode);
+    $('fsTapBtn').classList.toggle('active', S.tapMode);
+  }
+
+  async function handleStageTap(e, imgEl, containerEl) {
+    if (!S.tapMode || !canControl()) return;
+    const rect = imgEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+    const cr = containerEl.getBoundingClientRect();
+    const rip = document.createElement('div');
+    rip.className = 'tap-ripple';
+    rip.style.left = (e.clientX - cr.left) + 'px';
+    rip.style.top = (e.clientY - cr.top) + 'px';
+    containerEl.appendChild(rip);
+    setTimeout(() => rip.remove(), 600);
+    const r = await apiPost('/api/control', { action: 'tap_screen', nx: +nx.toFixed(4), ny: +ny.toFixed(4) });
+    toast(r.data.message || r.data.error || '已发送点屏', r.ok ? 'ok' : 'err');
+    setTimeout(() => fetchFrame(true), 450);
+  }
+
+  $('fpsChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-fps]');
+    if (!b) return;
+    S.frameMs = Number(b.dataset.fps);
+    $('fpsChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    clearInterval(S.frameTimer); S.frameTimer = null;
+    if (S.frameMs > 0 && S.tab === 'live' && !isOffline()) {
+      fetchFrame(false);
+      S.frameTimer = setInterval(() => fetchFrame(false), S.frameMs);
+    }
+  });
+  $('btnQual').addEventListener('click', () => {
+    S.frameHd = !S.frameHd;
+    $('btnQual').textContent = S.frameHd ? '高清' : '标清';
+    $('btnQual').classList.toggle('active', S.frameHd);
+    fetchFrame(false);
+  });
+  $('btnRoi').addEventListener('click', () => {
+    S.showRoi = !S.showRoi;
+    $('btnRoi').classList.toggle('active', S.showRoi);
+    renderRoiOverlay((S.live && S.live.calibration_regions) || {});
+  });
+  $('btnTapMode').addEventListener('click', () => {
+    setTapMode(!S.tapMode);
+    toast(S.tapMode ? '已开启点屏操控：轻点画面即可远程点击' : '已关闭点屏操控');
+  });
+  $('btnFrameNow').addEventListener('click', () => fetchFrame(canControl()));
+  $('stageBox').addEventListener('click', e => handleStageTap(e, $('liveImg'), $('stageBox')));
+  $('btnFs').addEventListener('click', () => {
+    const dlg = $('fsDlg');
+    $('fsImg').src = $('liveImg').src;
+    dlg.showModal();
+    if (!S.frameTimer && !isOffline()) fetchFrame(false);
+  });
+  $('fsCloseBtn').addEventListener('click', () => $('fsDlg').close());
+  $('fsTapBtn').addEventListener('click', () => setTapMode(!S.tapMode));
+  $('fsStage').addEventListener('click', e => handleStageTap(e, $('fsImg'), $('fsStage')));
+  $('boardGrid').addEventListener('click', e => {
+    const b = e.target.closest('[data-bid]');
+    if (!b || !S.live || !S.live.board) return;
+    const id = Number(b.dataset.bid);
+    S.selBoardId = S.selBoardId === id ? null : id;
+    $('boardGrid').querySelectorAll('.board-item').forEach(el => el.classList.toggle('sel', Number(el.dataset.bid) === S.selBoardId));
+    renderBoardDetail(S.live.board.items || []);
+  });
+  $('lvClueCands').addEventListener('click', async e => {
+    const b = e.target.closest('[data-clue-reg]');
+    if (!b) return;
+    const r = await apiPost('/api/control', { action: 'click_region', region: b.dataset.clueReg });
+    toast(r.data.message || r.data.error, r.ok ? 'ok' : 'err');
+  });
+
+  /* ==================== 3. RECORDS TAB (LAZY + ETAG CACHE) ==================== */
+  async function ensureHistory(force = false) {
+    if (S.historyLoading) return;
+    const sumVer = S.summary && S.summary.results_ver;
+    if (!force && S.history && (!sumVer || sumVer === S.historyVer)) {
+      return; // Zero bytes transferred!
+    }
+    S.historyLoading = true;
+    try {
+      const q = S.historyVer ? ('?ver=' + encodeURIComponent(S.historyVer)) : '';
+      const res = await fetch('/api/history' + q, { credentials: 'same-origin', cache: 'no-cache' });
+      if (res.status === 304) {
+        if (force) toast('战绩已是最新');
+        return;
+      }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      S.history = data;
+      S.historyVer = String(data.results_ver || sumVer || 'loaded');
+      applyFilters();
+      if (S.recSub === 'analytics') renderAnalytics();
+      if (force) toast(`已同步 ${(data.all_matches || []).length} 局战绩`, 'ok');
+    } catch (_) {
+      if (!S.history) $('recListWrap').innerHTML = '<div class="empty-box">战绩加载失败，请点击右上角重试</div>';
+    } finally {
+      S.historyLoading = false;
+    }
+  }
+
+  $('recSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-sub]');
+    if (!b) return;
+    S.recSub = b.dataset.sub;
+    $('recSeg').querySelectorAll('.seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    $('rec-list').hidden = S.recSub !== 'list';
+    $('rec-analytics').hidden = S.recSub !== 'analytics';
+    if (S.recSub === 'analytics' && S.history) renderAnalytics();
+  });
+  $('btnRecRefresh').addEventListener('click', () => ensureHistory(true));
+
+  function applyFilters() {
+    const all = (S.history && S.history.all_matches) || [];
+    const f = S.flt;
+    const q = f.q.trim().toLowerCase();
+    const now = Date.now() / 1000;
+    const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+    const t0 = todayStart.getTime() / 1000;
+    const minP = f.min !== '' ? Number(f.min) : null;
+    const maxP = f.max !== '' ? Number(f.max) : null;
+
+    let out = all.filter(m => {
+      if (f.room !== 'all' && m.room !== f.room) return false;
+      if (f.out !== 'all' && m.outcome !== f.out) return false;
+      if (f.time === 'today' && (!m.ts || m.ts < t0)) return false;
+      if (f.time === '24h' && (!m.ts || now - m.ts > 86400)) return false;
+      if (f.time === '7d' && (!m.ts || now - m.ts > 604800)) return false;
+      const p = Number(m.profit || 0);
+      if (f.mode === 'pos' && p <= 0) return false;
+      if (f.mode === 'neg' && p >= 0) return false;
+      if (f.mode === 'bigwin' && p < 50000) return false;
+      if (f.mode === 'bigloss' && p > -50000) return false;
+      if (f.mode === 'known' && m.box_value == null) return false;
+      if (minP !== null && !Number.isNaN(minP) && p < minP) return false;
+      if (maxP !== null && !Number.isNaN(maxP) && p > maxP) return false;
+      if (q) {
+        const hay = `#${m.seq} ${m.room} ${m.outcome} ${p} ${m.box_value ?? ''} ${m.source || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const cmp = {
+      seq_desc: (a, b) => b.seq - a.seq,
+      seq_asc: (a, b) => a.seq - b.seq,
+      prof_desc: (a, b) => (b.profit || 0) - (a.profit || 0),
+      prof_asc: (a, b) => (a.profit || 0) - (b.profit || 0),
+      abs_desc: (a, b) => Math.abs(b.profit || 0) - Math.abs(a.profit || 0),
+      val_desc: (a, b) => (b.box_value || -1) - (a.box_value || -1),
+      bal_desc: (a, b) => (b.balance_after || -1) - (a.balance_after || -1),
+    }[f.sort];
+    if (cmp) out.sort(cmp);
+    S.filtered = out;
+    S.recLimit = 60;
+    renderFiltered();
+  }
+
+  function renderFiltered() {
+    const rows = S.filtered;
+    const n = rows.length;
+    const net = rows.reduce((a, r) => a + (r.profit || 0), 0);
+    const avg = n ? Math.round(net / n) : 0;
+    const won = rows.filter(r => r.won).length;
+    const pos = rows.filter(r => (r.profit || 0) > 0).length;
+
+    $('recFiltStats').innerHTML = `
+      <div class="stat-box"><div class="k">命中局数</div><div class="v tnum">${n} 局</div></div>
+      <div class="stat-box"><div class="k">筛选净收益</div><div class="v tnum ${net>0?'pos':net<0?'neg':''}">${fmtSigned(net)}</div></div>
+      <div class="stat-box"><div class="k">筛选场均</div><div class="v tnum ${avg>0?'pos':avg<0?'neg':''}">${fmtSigned(avg)}</div></div>
+      <div class="stat-box"><div class="k">获拍 / 正收益</div><div class="v tnum">${won} · ${n?(pos/n*100).toFixed(0):0}%</div></div>
+    `;
+
+    const wrap = $('recListWrap');
+    if (!n) {
+      wrap.innerHTML = '<div class="empty-box">没有符合筛选条件的对局</div>';
+      $('recMoreWrap').hidden = true;
+      return;
+    }
+
+    const slice = rows.slice(0, S.recLimit);
+    if (S.recView === 'table') {
+      wrap.innerHTML = `<div class="tbl-wrap"><table class="tbl tnum">
+        <thead><tr><th>#</th><th>时间</th><th>场次</th><th>战果</th><th class="num">净收益</th><th class="num">真值</th><th class="num">估价</th><th class="num">局后余额</th></tr></thead>
+        <tbody>${slice.map(m => {
+          const p = m.profit || 0;
+          return `<tr>
+            <td class="mono dim">${m.seq}</td>
+            <td class="dim">${esc(fmtTime(m.ts))}</td>
+            <td>${esc(m.room)}</td>
+            <td><span class="tag ${OUT_TAG[m.outcome]||''}">${esc(m.outcome)}</span></td>
+            <td class="num ${p>0?'pos':p<0?'neg':''}" style="font-weight:700">${fmtSigned(p)}</td>
+            <td class="num">${m.box_value!=null?fmtW(m.box_value):'--'}</td>
+            <td class="num">${m.model_v_mean!=null?fmtW(m.model_v_mean):'--'}</td>
+            <td class="num">${m.balance_after!=null?fmtInt(m.balance_after):'--'}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>`;
+    } else {
+      const latestShotObj = slice.find(x => !!x.settlement_shot);
+      const latestShotSeq = latestShotObj ? latestShotObj.seq : null;
+      wrap.innerHTML = slice.map(m => {
+        const p = m.profit || 0;
+        const hasShot = !!m.settlement_shot;
+        const isDefOpen = hasShot && m.seq === latestShotSeq;
+        const open = isDefOpen ? !S.collapsedSeq.has(m.seq) : S.expandedSeq.has(m.seq);
+        const err = (m.box_value != null && m.model_v_mean != null) ? (m.model_v_mean - m.box_value) : null;
+        const errPct = (err != null && m.box_value > 0) ? ` (${(err / m.box_value * 100).toFixed(1)}%)` : '';
+        const ef = m.entry_fee != null ? m.entry_fee : ({'新贵场':50000,'富豪场':100000}[m.room]||0);
+        const cc = m.clue_cost != null ? m.clue_cost : Math.max(0, (m.sunk_cost||0) - ef);
+        const kept = Array.isArray(m.kept_red_items) ? m.kept_red_items : [];
+        const sideHtml = `
+          ${kept.length?`<div style="grid-column:1/-1;padding:7px 9px;border-radius:8px;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.45);font-size:12px">
+            <strong class="cyan">已自动发往研究站仓库（未收录红品）：</strong>${kept.map(x=>`${esc(x.label||x.slot)}${x.est_price?' ('+fmtW(x.est_price)+')':''}`).join('、')}
+          </div>`:''}
+          <div><span class="dim">盲盒真值：</span><strong>${m.box_value!=null?fmtInt(m.box_value):'--'}</strong></div>
+          <div><span class="dim">程序估价：</span><strong>${m.model_v_mean!=null?fmtInt(m.model_v_mean):'--'}</strong>${m.model_b_star!=null?' <span class="dim">(上限 '+fmtW(m.model_b_star)+')</span>':''}</div>
+          <div><span class="dim">估价偏差：</span>${err!=null?fmtSigned(err)+errPct:'--'}</div>
+          <div><span class="dim">获拍花费：</span>${m.winner_cost!=null?fmtInt(m.winner_cost):'--'}${m.winner_name?' · '+esc(m.winner_name):''}</div>
+          ${m.winner_profit!=null?`<div><span class="dim">获拍盈亏：</span><span class="${m.winner_profit>0?'pos':m.winner_profit<0?'neg':'mut'}">${fmtSigned(m.winner_profit)}</span></div>`:''}
+          ${(m.ui_min_value!=null&&m.ui_max_value!=null)?`<div><span class="dim">参考区间：</span>${fmtW(m.ui_min_value)} ~ ${fmtW(m.ui_max_value)}</div>`:''}
+          <div><span class="dim">入场费：</span>${fmtInt(ef)}</div>
+          <div><span class="dim">线索费：</span>${fmtInt(cc)}</div>
+          <div><span class="dim">局后余额：</span>${m.balance_after!=null?fmtInt(m.balance_after):'--'}</div>
+          <div><span class="dim">是否获拍：</span>${m.won?'是':'否'}</div>
+          ${(Array.isArray(m.my_bids)&&m.my_bids.length)?`<div style="grid-column:1/-1"><span class="dim">我方出价：</span>${m.my_bids.map(fmtInt).join(' → ')}</div>`:''}
+          ${(Array.isArray(m.players)&&m.players.length)?`<div style="grid-column:1/-1;border-top:1px solid var(--line);padding-top:6px;margin-top:2px;display:flex;flex-direction:column;gap:4px">
+            <div class="dim" style="font-size:12px">本局 4 人竞拍与盈亏</div>
+            ${m.players.map(pl => {
+              const pr = pl.profit;
+              const roleTag = pl.role==='winner' ? '获拍' : (pl.is_self ? '我方' : '对手');
+              const who = esc((pl.player||'?') + (pl.name ? ' ' + pl.name : (pl.is_self ? ' (我)' : '')));
+              const bidTxt = pl.role==='winner' && pl.cost!=null ? ('花 '+fmtW(pl.cost)+(pl.bid!=null?' / 叫 '+fmtW(pl.bid):'')) : (pl.bid!=null && pl.bid>0 ? '叫 '+fmtW(pl.bid) : '未出价');
+              const prTxt = pr!=null ? fmtSigned(pr) : '--';
+              return `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px"><span><span class="tag ${pl.role==='winner'?'y':(pl.is_self?'c':'')}" style="margin-right:4px">${roleTag}</span>${who} <span class="dim">· ${bidTxt}</span></span><span class="${pr>0?'pos':pr<0?'neg':'mut'}" style="font-weight:700">${prTxt}</span></div>`;
+            }).join('')}
+          </div>`:''}
+          ${(Array.isArray(m.clues)&&m.clues.length)?`<div style="grid-column:1/-1;border-top:1px solid var(--line);padding-top:6px;margin-top:2px;font-size:12px;color:var(--ink-2)"><span class="dim">本局线索：</span>${m.clues.map(esc).join('；')}</div>`:''}
+        `;
+        const sUrl = hasShot ? `/api/settlement_shot/${encodeURIComponent(m.settlement_shot)}` : '';
+        return `<div class="match-item">
+          <button class="match-head" type="button" data-seq="${m.seq}" data-def-open="${isDefOpen?1:0}">
+            <div class="recent-l">
+              <span class="recent-seq mono">#${m.seq}</span>
+              <div class="recent-meta">
+                <div class="recent-out"><span class="tag ${OUT_TAG[m.outcome]||''}">${esc(m.outcome)}</span>${kept.length?`<span class="tag c">已发仓 ×${kept.length}</span>`:''}<span class="mut" style="font-size:12px">${esc(m.room)}</span>${hasShot?'<span class="tag c">实拍</span>':''}</div>
+                <span class="recent-time tnum">${esc(fmtTime(m.ts))}${m.box_value!=null?' · 真值 '+fmtW(m.box_value):''}${m.model_v_mean!=null?' · 估价 '+fmtW(m.model_v_mean):''}</span>
+              </div>
+            </div>
+            <span class="recent-p tnum ${p>0?'pos':p<0?'neg':'mut'}">${fmtSigned(p)}</span>
+          </button>
+          ${open ? (hasShot ? `<div class="settle-split tnum">
+            <button type="button" class="settle-shot-btn" data-shot-src="${sUrl}" data-shot-title="#${m.seq} ${esc(m.room)} 结算实拍" aria-label="点击放大第${m.seq}局结算实拍">
+              <img src="${sUrl}" alt="#${m.seq} 结算实拍" loading="lazy" decoding="async">
+            </button>
+            <div class="settle-side">${sideHtml}</div>
+          </div>` : `<div class="match-det tnum">${sideHtml}</div>`) : ''}
+        </div>`;
+      }).join('');
+    }
+    const left = n - slice.length;
+    $('recMoreWrap').hidden = left <= 0;
+    $('btnRecMore').textContent = `加载更多（剩余 ${left} 局）`;
+  }
+
+  $('fSearch').addEventListener('input', e => { S.flt.q = e.target.value; applyFilters(); });
+  $('fSort').addEventListener('change', e => { S.flt.sort = e.target.value; applyFilters(); });
+  $('fMinP').addEventListener('input', e => { S.flt.min = e.target.value; applyFilters(); });
+  $('fMaxP').addEventListener('input', e => { S.flt.max = e.target.value; applyFilters(); });
+  $('fRoomChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    S.flt.room = b.dataset.v;
+    $('fRoomChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    applyFilters();
+  });
+  $('fOutChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    S.flt.out = b.dataset.v;
+    $('fOutChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    applyFilters();
+  });
+  $('fQuickChips').addEventListener('click', e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    if (b.dataset.t) {
+      S.flt.time = b.dataset.t;
+      $('fQuickChips').querySelectorAll('[data-t]').forEach(c => c.classList.toggle('active', c === b));
+    } else if (b.dataset.m) {
+      S.flt.mode = S.flt.mode === b.dataset.m ? '' : b.dataset.m;
+      $('fQuickChips').querySelectorAll('[data-m]').forEach(c => c.classList.toggle('active', c.dataset.m === S.flt.mode));
+    }
+    applyFilters();
+  });
+  $('btnFReset').addEventListener('click', () => {
+    S.flt = { q: '', sort: 'seq_desc', room: 'all', out: 'all', time: 'all', mode: '', min: '', max: '' };
+    $('fSearch').value = ''; $('fSort').value = 'seq_desc'; $('fMinP').value = ''; $('fMaxP').value = '';
+    $('fRoomChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.v === 'all'));
+    $('fOutChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.v === 'all'));
+    $('fQuickChips').querySelectorAll('[data-t]').forEach(c => c.classList.toggle('active', c.dataset.t === 'all'));
+    $('fQuickChips').querySelectorAll('[data-m]').forEach(c => c.classList.remove('active'));
+    applyFilters();
+  });
+  $('btnViewCard').addEventListener('click', () => { S.recView = 'card'; $('btnViewCard').classList.add('active'); $('btnViewTbl').classList.remove('active'); renderFiltered(); });
+  $('btnViewTbl').addEventListener('click', () => { S.recView = 'table'; $('btnViewTbl').classList.add('active'); $('btnViewCard').classList.remove('active'); renderFiltered(); });
+  $('btnRecMore').addEventListener('click', () => { S.recLimit += 60; renderFiltered(); });
+  $('recListWrap').addEventListener('click', e => {
+    const z = e.target.closest('[data-shot-src]');
+    if (z) { openShotPreview(z.dataset.shotSrc, z.dataset.shotTitle); return; }
+    const h = e.target.closest('[data-seq]'); if (!h) return;
+    const seq = Number(h.dataset.seq);
+    if (h.dataset.defOpen === '1') {
+      if (S.collapsedSeq.has(seq)) S.collapsedSeq.delete(seq); else S.collapsedSeq.add(seq);
+    } else {
+      if (S.expandedSeq.has(seq)) S.expandedSeq.delete(seq); else S.expandedSeq.add(seq);
+    }
+    renderFiltered();
+  });
+  $('btnCsvFilt').addEventListener('click', () => {
+    if (!S.filtered.length) return toast('当前筛选无记录', 'err');
+    const hdr = ['序号','时间','场次','战果','净收益','真值','花费','模型估价','入场费','线索费','局后余额','来源'];
+    const lines = [hdr.join(',')].concat(S.filtered.map(m => {
+      const ef = m.entry_fee != null ? m.entry_fee : ({'新贵场':50000,'富豪场':100000}[m.room] || 0);
+      const cc = m.clue_cost != null ? m.clue_cost : Math.max(0, (m.sunk_cost || 0) - ef);
+      return [
+        m.seq, fmtTime(m.ts), m.room, m.outcome, m.profit||0,
+        m.box_value??'', m.winner_cost??'', m.model_v_mean!=null?Math.round(m.model_v_mean):'',
+        ef, cc, m.balance_after??'', m.source||''
+      ].map(x => `"${String(x).replace(/"/g,'""')}"`).join(',');
+    }));
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `phaethon_filtered_${S.filtered.length}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast(`已导出 ${S.filtered.length} 局 CSV`, 'ok');
+  });
+
+  /* Analytics */
+  function scopedChrono() {
+    const all = ((S.history && S.history.all_matches) || []).slice().reverse();
+    const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+    let rows = all.filter(m => S.an.room === 'all' || m.room === S.an.room);
+    if (S.an.range === 'today') rows = rows.filter(m => m.ts && m.ts * 1000 >= t0.getTime());
+    else if (S.an.range !== 'all') rows = rows.slice(-Number(S.an.range));
+    return rows;
+  }
+
+  function renderAnalytics() {
+    const rows = scopedChrono();
+    const n = rows.length;
+    const profs = rows.map(r => r.profit || 0);
+    const net = profs.reduce((a, b) => a + b, 0);
+    const won = rows.filter(r => r.won).length;
+    const pos = profs.filter(p => p > 0).length;
+    let peak = 0, cur = 0, maxDd = 0;
+    const cum = [], dds = [];
+    for (const p of profs) {
+      cur += p; cum.push(cur);
+      if (cur > peak) peak = cur;
+      const dd = cur - peak;
+      dds.push(dd);
+      if (dd < maxDd) maxDd = dd;
+    }
+    const tsRows = rows.filter(r => r.ts);
+    let hr = null;
+    if (tsRows.length >= 2) {
+      const dh = (tsRows[tsRows.length-1].ts - tsRows[0].ts) / 3600;
+      if (dh >= 0.08) hr = Math.round(tsRows.reduce((a,r)=>a+(r.profit||0),0) / dh);
+    }
+
+    $('anKpiGrid').innerHTML = [
+      ['累计净利', fmtSigned(net), net>0?'pos':net<0?'neg':''],
+      ['场均净利', n?fmtSigned(net/n):'--', net>0?'pos':net<0?'neg':''],
+      ['获拍率', n?`${(won/n*100).toFixed(1)}% (${won}/${n})`:'--', ''],
+      ['正收益比', n?`${(pos/n*100).toFixed(1)}%`:'--', ''],
+      ['最佳单局', n?fmtSigned(Math.max(...profs)):'--', 'pos'],
+      ['最差单局', n?fmtSigned(Math.min(...profs)):'--', 'neg'],
+      ['最大回撤', fmtSigned(maxDd), maxDd<0?'neg':''],
+      ['估算时薪', hr!=null?fmtWSigned(hr)+'/h':'--', hr>0?'pos':hr<0?'neg':''],
+    ].map(([k,v,c]) => `<div class="stat-box"><div class="k">${k}</div><div class="v tnum ${c}">${v}</div></div>`).join('');
+
+    renderMainChart(rows, cum, dds);
+
+    // Outcome stacked bar
+    const counts = {};
+    for (const r of rows) counts[r.outcome] = (counts[r.outcome] || 0) + 1;
+    const order = ['获拍盈利','弃标吃返还','弃标平局','入场费亏','入场+线索','线索费亏','获拍亏损'];
+    $('anStackBar').innerHTML = n ? order.filter(k => counts[k]).map(k =>
+      `<div style="width:${(counts[k]/n*100).toFixed(2)}%;background:${OUT_COLOR[k]}"></div>`
+    ).join('') : '';
+    $('anStackLeg').innerHTML = order.filter(k => counts[k]).map(k =>
+      `<span><i class="leg-dot" style="background:${OUT_COLOR[k]}"></i>${k} ${counts[k]} (${(counts[k]/n*100).toFixed(1)}%)</span>`
+    ).join('') || '<span class="dim">暂无数据</span>';
+
+    // Room comparison table
+    const allRooms = ['大众场','新贵场','富豪场'];
+    const base = ((S.history && S.history.all_matches) || []);
+    $('anRoomTbl').innerHTML = `<table class="tbl tnum">
+      <thead><tr><th>场次</th><th class="num">局数</th><th class="num">获拍</th><th class="num">正收益</th><th class="num">累计净利</th><th class="num">场均</th></tr></thead>
+      <tbody>${allRooms.map(rm => {
+        const sub = base.filter(x => x.room === rm);
+        if (!sub.length) return `<tr><td>${rm}</td><td class="num dim">0</td><td class="num dim">--</td><td class="num dim">--</td><td class="num dim">--</td><td class="num dim">--</td></tr>`;
+        const sn = sub.reduce((a,x)=>a+(x.profit||0),0);
+        const sw = sub.filter(x=>x.won).length;
+        const sp = sub.filter(x=>(x.profit||0)>0).length;
+        return `<tr><td><span class="room-tag ${roomCls(rm)}" style="height:21px;font-size:11px">${rm}</span></td>
+          <td class="num">${sub.length}</td>
+          <td class="num">${sw} (${(sw/sub.length*100).toFixed(0)}%)</td>
+          <td class="num">${(sp/sub.length*100).toFixed(0)}%</td>
+          <td class="num ${sn>0?'pos':sn<0?'neg':''}" style="font-weight:700">${fmtSigned(sn)}</td>
+          <td class="num ${sn>0?'pos':sn<0?'neg':''}">${fmtSigned(sn/sub.length)}</td></tr>`;
+      }).join('')}</tbody>
+    </table>`;
+
+    renderDistChart(profs);
+    renderHourChart(rows);
+  }
+
+  function renderMainChart(rows, cum, dds) {
+    const svg = $('anMainSvg');
+    if (!rows.length) {
+      svg.innerHTML = '<text x="320" y="124" text-anchor="middle" fill="#8595AE" font-size="13">当前范围暂无对局</text>';
+      S.an.pts = [];
+      return;
+    }
+    const mode = S.an.mode;
+    const W = 640, H = 240, pL = 54, pR = 14, pT = 16, pB = 26;
+    const uw = W - pL - pR, uh = H - pT - pB;
+    const vals = mode === 'cum' ? cum
+      : mode === 'dd' ? dds
+      : mode === 'bal' ? rows.map(r => r.balance_after)
+      : rows.map(r => r.profit || 0);
+    const valid = vals.filter(v => v != null);
+    if (!valid.length) {
+      svg.innerHTML = '<text x="320" y="124" text-anchor="middle" fill="#8595AE" font-size="13">当前范围缺少余额字段</text>';
+      S.an.pts = [];
+      return;
+    }
+    let mn = Math.min(...valid), mx = Math.max(...valid);
+    if (mode !== 'bal') { mn = Math.min(0, mn); mx = Math.max(0, mx); }
+    const pad = (mx - mn) * 0.08 || 10000;
+    mn -= pad; mx += pad;
+    const xAt = i => pL + (rows.length === 1 ? uw/2 : (i / (rows.length - 1)) * uw);
+    const yAt = v => pT + uh - ((v - mn) / (mx - mn)) * uh;
+
+    // Grid lines
+    let grid = '';
+    for (let g = 0; g <= 4; g++) {
+      const v = mn + (mx - mn) * (g / 4);
+      const y = yAt(v);
+      grid += `<line x1="${pL}" y1="${y.toFixed(1)}" x2="${W-pR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,.06)"/>
+               <text x="${pL-6}" y="${(y+4).toFixed(1)}" text-anchor="end" fill="#8595AE" font-size="11">${esc(fmtW(v))}</text>`;
+    }
+    if (mode !== 'bal' && mn < 0 && mx > 0) {
+      const y0 = yAt(0);
+      grid += `<line x1="${pL}" y1="${y0.toFixed(1)}" x2="${W-pR}" y2="${y0.toFixed(1)}" stroke="rgba(255,255,255,.22)" stroke-dasharray="4 4"/>`;
+    }
+
+    let body = '';
+    if (mode === 'single') {
+      const bw = Math.max(2, Math.min(12, uw / Math.max(1, rows.length) - 1.5));
+      const y0 = yAt(0);
+      vals.forEach((v, i) => {
+        const y = v >= 0 ? yAt(v) : y0;
+        const h = Math.max(1.5, Math.abs(yAt(v) - y0));
+        body += `<rect x="${(xAt(i)-bw/2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${v>=0?'rgba(34,197,94,.72)':'rgba(244,63,94,.72)'}"/>`;
+      });
+      // 5-match moving average
+      const ma = vals.map((_, i) => {
+        const s = vals.slice(Math.max(0, i-4), i+1);
+        return s.reduce((a,b)=>a+b,0) / s.length;
+      });
+      body += `<polyline points="${ma.map((v,i)=>`${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ')}" fill="none" stroke="#D4FF00" stroke-width="2" stroke-linejoin="round"/>`;
+    } else {
+      const col = mode === 'dd' ? '#F43F5E' : mode === 'bal' ? '#38BDF8' : (cum[cum.length-1] >= 0 ? '#D4FF00' : '#F43F5E');
+      const segPts = [];
+      vals.forEach((v, i) => { if (v != null) segPts.push([xAt(i), yAt(v)]); });
+      const baseY = mode === 'bal' ? (pT + uh) : yAt(0);
+      const area = `M${segPts[0][0].toFixed(1)},${baseY.toFixed(1)} ` + segPts.map(p=>`L${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ') + ` L${segPts[segPts.length-1][0].toFixed(1)},${baseY.toFixed(1)} Z`;
+      body = `<defs><linearGradient id="anG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity=".25"/><stop offset="100%" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+              <path d="${area}" fill="url(#anG)"/>
+              <polyline points="${segPts.map(p=>`${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+
+    svg.innerHTML = `${grid}${body}
+      <line id="scrubLine" x1="0" y1="${pT}" x2="0" y2="${pT+uh}" stroke="rgba(255,255,255,.45)" stroke-dasharray="3 3" hidden/>
+      <circle id="scrubDot" cx="0" cy="0" r="4.5" fill="#D4FF00" stroke="#080A0F" stroke-width="2" hidden/>
+      <text x="${pL}" y="${H-6}" fill="#8595AE" font-size="11">#${rows[0].seq}</text>
+      <text x="${W-pR}" y="${H-6}" text-anchor="end" fill="#8595AE" font-size="11">#${rows[rows.length-1].seq}</text>
+    `;
+    S.an.pts = rows.map((r, i) => ({ x: xAt(i), y: vals[i]!=null ? yAt(vals[i]) : yAt(0), val: vals[i], row: r }));
+    $('scrubInfo').innerHTML = `<span>共 ${rows.length} 局 · 滑动或悬停查看单局</span><span class="volt">${mode==='bal'?fmtInt(valid[valid.length-1]):fmtSigned(valid[valid.length-1])}</span>`;
+  }
+
+  function scrubAt(clientX) {
+    const pts = S.an.pts;
+    if (!pts.length) return;
+    const svg = $('anMainSvg');
+    const rect = svg.getBoundingClientRect();
+    const sx = ((clientX - rect.left) / rect.width) * 640;
+    let best = pts[0], bd = Infinity;
+    for (const p of pts) { const d = Math.abs(p.x - sx); if (d < bd) { bd = d; best = p; } }
+    const sl = $('scrubLine'), sd = $('scrubDot');
+    if (sl && sd) {
+      sl.hidden = false; sd.hidden = false;
+      sl.setAttribute('x1', best.x.toFixed(1)); sl.setAttribute('x2', best.x.toFixed(1));
+      sd.setAttribute('cx', best.x.toFixed(1)); sd.setAttribute('cy', best.y.toFixed(1));
+    }
+    const r = best.row;
+    const label = S.an.mode === 'cum' ? '累计 ' + fmtSigned(best.val) : S.an.mode === 'bal' ? '余额 ' + fmtInt(best.val) : S.an.mode === 'dd' ? '回撤 ' + fmtSigned(best.val) : '单局 ' + fmtSigned(best.val);
+    $('scrubInfo').innerHTML = `<span>#${r.seq} · ${esc(r.room)} · ${esc(r.outcome)} · ${esc(fmtTime(r.ts))}</span><span class="${(r.profit||0)>=0?'pos':'neg'}">${label}（本局 ${fmtSigned(r.profit)}）</span>`;
+  }
+  $('anMainSvg').addEventListener('pointermove', e => scrubAt(e.clientX));
+  $('anMainSvg').addEventListener('pointerdown', e => scrubAt(e.clientX));
+
+  function renderDistChart(profs) {
+    const svg = $('anDistSvg');
+    if (!profs.length) { svg.innerHTML = '<text x="280" y="84" text-anchor="middle" fill="#8595AE" font-size="12">暂无数据</text>'; return; }
+    const mn = Math.min(...profs), mx = Math.max(...profs);
+    const bins = 14, span = Math.max(1000, mx - mn);
+    const cnt = new Array(bins).fill(0);
+    for (const p of profs) cnt[Math.min(bins-1, Math.floor(((p - mn) / span) * bins))]++;
+    const top = Math.max(1, ...cnt);
+    const W = 560, H = 160, pL = 12, pR = 12, pT = 16, pB = 26, uw = W - pL - pR, uh = H - pT - pB, bw = uw / bins;
+    svg.innerHTML = cnt.map((c, i) => {
+      const mid = mn + ((i + 0.5) / bins) * span;
+      const h = c ? Math.max(3, (c / top) * uh) : 0;
+      const x = pL + i * bw + 2;
+      const y = pT + uh - h;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(4, bw-4).toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${mid>=0?'rgba(34,197,94,.72)':'rgba(244,63,94,.72)'}"/>` +
+        (c ? `<text x="${(x+(bw-4)/2).toFixed(1)}" y="${(y-3).toFixed(1)}" text-anchor="middle" fill="#A6B3C6" font-size="10">${c}</text>` : '');
+    }).join('') +
+      `<line x1="${pL}" y1="${pT+uh}" x2="${W-pR}" y2="${pT+uh}" stroke="rgba(255,255,255,.15)"/>
+       <text x="${pL}" y="${H-6}" fill="#8595AE" font-size="11">${esc(fmtW(mn))}</text>
+       <text x="${W-pR}" y="${H-6}" text-anchor="end" fill="#8595AE" font-size="11">${esc(fmtW(mx))}</text>`;
+  }
+
+  function renderHourChart(rows) {
+    const svg = $('anHourSvg');
+    const hrs = new Array(24).fill(0);
+    let any = false;
+    for (const r of rows) {
+      if (!r.ts) continue;
+      any = true;
+      hrs[new Date(r.ts * 1000).getHours()] += (r.profit || 0);
+    }
+    if (!any) { svg.innerHTML = '<text x="280" y="84" text-anchor="middle" fill="#8595AE" font-size="12">暂无时间戳</text>'; return; }
+    const maxA = Math.max(1, ...hrs.map(Math.abs));
+    const W = 560, H = 160, pL = 12, pR = 12, pT = 14, pB = 24, uw = W - pL - pR, uh = H - pT - pB, y0 = pT + uh/2, bw = uw / 24;
+    svg.innerHTML = `<line x1="${pL}" y1="${y0}" x2="${W-pR}" y2="${y0}" stroke="rgba(255,255,255,.16)"/>` +
+      hrs.map((v, h) => {
+        const bh = v ? Math.max(2, (Math.abs(v) / maxA) * (uh/2 - 4)) : 0;
+        const y = v >= 0 ? y0 - bh : y0;
+        const lbl = h % 4 === 0 ? `<text x="${(pL+h*bw+bw/2).toFixed(1)}" y="${H-6}" text-anchor="middle" fill="#8595AE" font-size="11">${h}h</text>` : '';
+        return (bh ? `<rect x="${(pL+h*bw+2).toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(4, bw-4).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${v>=0?'#38BDF8':'#F43F5E'}"/>` : '') + lbl;
+      }).join('');
+  }
+
+  $('anRangeChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    S.an.range = b.dataset.r;
+    $('anRangeChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderAnalytics();
+  });
+  $('anRoomChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-rm]'); if (!b) return;
+    S.an.room = b.dataset.rm;
+    $('anRoomChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderAnalytics();
+  });
+  $('anModeChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-cm]'); if (!b) return;
+    S.an.mode = b.dataset.cm;
+    $('anModeChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderAnalytics();
+  });
+
+  /* ==================== 4. CONTROL TAB (PIN GATED, LAZY) ==================== */
+  function renderControlGate() {
+    const off = isOffline();
+    const ctrl = canControl();
+    $('ctrlOffline').hidden = !off;
+    $('ctrlLocked').hidden = off || ctrl;
+    $('ctrlBody').hidden = off || !ctrl;
+    if (off && S.summary && S.summary.cached_at) {
+      $('ctrlOfflineTxt').textContent = `当前由 k50 缓存服务托管（最近同步：${fmtTime(S.summary.cached_at)}）。Mac 联网后可输入管理员 PIN 远程操控。`;
+    }
+    const acc = access();
+    $('remoteAuthBar').hidden = !(ctrl && !acc.is_local && acc.unlocked);
+  }
+
+  async function ensureControl(force = false) {
+    renderControlGate();
+    if (isOffline() || !canControl()) return;
+    if (S.ctrlLoaded && !force) return;
+    try {
+      const res = await fetch('/api/control_state', { credentials: 'same-origin', cache: 'no-store' });
+      if (res.status === 401) {
+        if (S.summary && S.summary.access) { S.summary.access.can_control = false; S.summary.access.auth_required = true; }
+        syncAccessUi(); renderControlGate();
+        return;
+      }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      S.ctrl = await res.json();
+      S.ctrlLoaded = true;
+      renderControlForm();
+    } catch (_) {
+      toast('拉取控制配置失败', 'err');
+    }
+  }
+
+  function renderControlForm() {
+    const d = S.ctrl; if (!d) return;
+    const c = d.config || {};
+    const opt = d.options || {};
+    const running = Boolean(d.running);
+
+    const rb = $('cRunBtn');
+    rb.textContent = running ? '停止实时托管' : '启动实时托管';
+    rb.className = 'btn lg ' + (running ? 'danger' : 'primary');
+
+    const setSw = (id, v) => { const el = $(id); el.classList.toggle('on', Boolean(v)); el.setAttribute('aria-checked', String(Boolean(v))); };
+    setSw('swAutoClick', c.auto_click);
+    setSw('swAutoRequeue', c.auto_requeue);
+    setSw('swAutoRoom', c.auto_room_switch);
+    setSw('swAutoRewards', c.auto_claim_rewards);
+    setSw('swAutoRed', c.auto_keep_red_collection);
+    setSw('swCloud', c.cloud_mode);
+
+    $('cRoomChips').innerHTML = (opt.rooms || ['大众场','新贵场','富豪场']).map(rm =>
+      `<button class="chip ${c.room===rm?'active':''}" data-set-room="${esc(rm)}">${esc(rm)}</button>`
+    ).join('');
+    $('cRiskChips').innerHTML = (opt.risk_modes || []).map(rm =>
+      `<button class="chip ${c.risk_mode===rm.value?'active':''}" data-set-risk="${esc(rm.value)}">${esc(rm.label)}</button>`
+    ).join('');
+    $('cBidder').innerHTML = (opt.bidders || ['通用']).map(b =>
+      `<option value="${esc(b)}" ${c.my_bidder===b?'selected':''}>${esc(b)}</option>`
+    ).join('');
+    $('cCap').value = c.hard_max_bid_cap || 1000000;
+    $('cCapPresets').querySelectorAll('.chip').forEach(ch => ch.classList.toggle('active', Number(ch.dataset.cap) === Number(c.hard_max_bid_cap)));
+
+    $('mSmall').textContent = `+${fmtW(d.small_step || 20000)}`;
+    $('mBig').textContent = `+${fmtW(d.big_step || 100000)}`;
+
+    $('tRiseUp').value = c.rising_upgrade_balance || 2200000;
+    $('tRiseDn').value = c.rising_downgrade_balance || 1500000;
+    $('tHighUp').value = c.high_upgrade_balance || 8000000;
+    $('tHighDn').value = c.high_downgrade_balance || 5500000;
+
+    $('sRtt').value = c.cloud_latency_ms || 120; $('vRtt').textContent = `${$('sRtt').value} ms`;
+    $('sPoll').value = c.poll_interval_sec || 0.45; $('vPoll').textContent = `${Number($('sPoll').value).toFixed(2)} s`;
+    $('sCool').value = c.action_cooldown_sec || 1.2; $('vCool').textContent = `${Number($('sCool').value).toFixed(1)} s`;
+
+    const wins = d.windows || [];
+    $('cWinSel').innerHTML = `<option value="auto" ${c.preferred_hwnd==null?'selected':''}>自动检测（云·绝区零 / 绝区零）</option>` +
+      wins.map(w => `<option value="${w.hwnd}" ${c.preferred_hwnd===w.hwnd?'selected':''}>${esc(w.label || w.title)}</option>`).join('');
+
+    const perms = (d.system && d.system.permissions) || {};
+    $('cPerms').innerHTML = Object.entries(perms).map(([k, v]) => {
+      const cn = k === 'screen_recording' ? '屏幕录制' : k === 'accessibility' ? '辅助功能' : k;
+      return `<span class="tag ${v?'g':'r'}">${cn}：${v?'已授权':'未授权'}</span>`;
+    }).join('');
+    const ips = (d.system && d.system.lan_ips) || [];
+    const curIp = d.system && d.system.selected_ip;
+    $('cLanIps').innerHTML = ips.map(ip => `<button class="chip sm ${ip===curIp?'active':''}" data-ip="${esc(ip)}">${esc(ip)}</button>`).join('');
+  }
+
+  function twoStepArm(btn, key, promptTxt, onConfirm) {
+    const prev = S.armed.get(key);
+    if (prev) {
+      clearTimeout(prev.t);
+      S.armed.delete(key);
+      btn.classList.remove('armed');
+      btn.textContent = prev.orig;
+      onConfirm();
+      return;
+    }
+    const orig = btn.textContent;
+    btn.classList.add('armed');
+    btn.textContent = promptTxt;
+    const t = setTimeout(() => {
+      S.armed.delete(key);
+      btn.classList.remove('armed');
+      btn.textContent = orig;
+    }, 3500);
+    S.armed.set(key, { orig, t });
+  }
+
+  async function sendCtrl(payload, refreshCtrl = true) {
+    const r = await apiPost('/api/control', payload);
+    toast(r.data.message || r.data.error || '完成', r.ok ? 'ok' : 'err');
+    await fetchSummary();
+    if (refreshCtrl && r.ok) await ensureControl(true);
+    return r;
+  }
+
+  $('pinForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const pin = $('pinInput').value.trim();
+    if (!pin) return;
+    $('pinErr').textContent = '';
+    $('pinSubmit').disabled = true;
+    const r = await apiPost('/api/auth/login', { pin });
+    $('pinSubmit').disabled = false;
+    if (r.ok) {
+      $('pinInput').value = '';
+      toast('管理员操控已解锁', 'ok');
+      S.ctrlLoaded = false;
+      await fetchSummary();
+      await ensureControl(true);
+    } else {
+      $('pinErr').textContent = r.data.error || 'PIN 校验失败';
+    }
+  });
+  $('btnLogout').addEventListener('click', async () => {
+    await apiPost('/api/auth/logout', {});
+    S.ctrl = null; S.ctrlLoaded = false; S.logs = null;
+    toast('已退出管理员模式');
+    await fetchSummary();
+    renderControlGate();
+  });
+  $('btnCtrlSync').addEventListener('click', () => ensureControl(true));
+  $('cRunBtn').addEventListener('click', () => sendCtrl({ action: (S.ctrl && S.ctrl.running) ? 'stop' : 'start' }));
+  $('cScanBtn').addEventListener('click', () => sendCtrl({ action: 'scan_once' }, false));
+  $('cResetBtn').addEventListener('click', () => sendCtrl({ action: 'reset_match' }, false));
+  $('cEstopBtn').addEventListener('click', function () {
+    twoStepArm(this, 'estop', '再次点击确认紧急停止', () => sendCtrl({ action: 'emergency_stop' }));
+  });
+  document.querySelectorAll('.sw[data-cfg]').forEach(sw => {
+    sw.addEventListener('click', () => {
+      const next = !sw.classList.contains('on');
+      sendCtrl({ action: 'set_config', [sw.dataset.cfg]: next });
+    });
+  });
+  $('cRoomChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-set-room]'); if (!b) return;
+    sendCtrl({ action: 'set_config', room: b.dataset.setRoom, sync_cap: $('cSyncCap').checked });
+  });
+  $('cRiskChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-set-risk]'); if (!b) return;
+    sendCtrl({ action: 'set_config', risk_mode: b.dataset.setRisk });
+  });
+  $('cBidder').addEventListener('change', e => sendCtrl({ action: 'set_config', my_bidder: e.target.value }));
+  $('cCapSave').addEventListener('click', () => sendCtrl({ action: 'set_config', hard_max_bid_cap: Number($('cCap').value) }));
+  $('cCapPresets').addEventListener('click', e => {
+    const b = e.target.closest('[data-cap]'); if (!b) return;
+    $('cCap').value = b.dataset.cap;
+    sendCtrl({ action: 'set_config', hard_max_bid_cap: Number(b.dataset.cap) });
+  });
+  $('cThreshSave').addEventListener('click', () => sendCtrl({
+    action: 'set_config',
+    rising_upgrade_balance: Number($('tRiseUp').value),
+    rising_downgrade_balance: Number($('tRiseDn').value),
+    high_upgrade_balance: Number($('tHighUp').value),
+    high_downgrade_balance: Number($('tHighDn').value),
+  }));
+  $('sRtt').addEventListener('input', e => { $('vRtt').textContent = `${e.target.value} ms`; });
+  $('sPoll').addEventListener('input', e => { $('vPoll').textContent = `${Number(e.target.value).toFixed(2)} s`; });
+  $('sCool').addEventListener('input', e => { $('vCool').textContent = `${Number(e.target.value).toFixed(1)} s`; });
+  $('cTimingSave').addEventListener('click', () => sendCtrl({
+    action: 'set_config',
+    cloud_latency_ms: Number($('sRtt').value),
+    poll_interval_sec: Number($('sPoll').value),
+    action_cooldown_sec: Number($('sCool').value),
+  }));
+  $('macroPad').addEventListener('click', e => {
+    const b = e.target.closest('[data-reg]'); if (!b) return;
+    const reg = b.dataset.reg;
+    if (b.dataset.arm === '1') {
+      twoStepArm(b, 'm-' + reg, '再点确认', () => sendCtrl({ action: 'click_region', region: reg }, false));
+    } else {
+      sendCtrl({ action: 'click_region', region: reg }, false);
+    }
+  });
+  $('cWinSel').addEventListener('change', e => sendCtrl({ action: 'set_config', preferred_hwnd: e.target.value }));
+  $('cWinRef').addEventListener('click', () => sendCtrl({ action: 'refresh_windows' }));
+  $('cWinFocus').addEventListener('click', () => sendCtrl({ action: 'focus_window' }, false));
+  $('cLanIps').addEventListener('click', e => {
+    const b = e.target.closest('[data-ip]'); if (!b) return;
+    sendCtrl({ action: 'switch_ip', ip: b.dataset.ip });
+  });
+  $('cReloadBtn').addEventListener('click', function () {
+    twoStepArm(this, 'reload', '再点确认热重载', () => sendCtrl({ action: 'hot_reload' }, false));
+  });
+
+  $('ovRedBar').addEventListener('click', () => {
+    go('tools');
+    ensureToolSub('redcol');
+  });
+
+  /* ==================== 5. TOOLS TAB (STRICT SUB-TAB LAZY) ==================== */
+  function ensureToolSub(sub) {
+    S.toolSub = sub;
+    $('toolSeg').querySelectorAll('.seg-btn').forEach(x => x.classList.toggle('active', x.dataset.sub === sub));
+    $('tool-catalog').hidden = sub !== 'catalog';
+    $('tool-redcol').hidden = sub !== 'redcol';
+    $('tool-calc').hidden = sub !== 'calc';
+    $('tool-logs').hidden = sub !== 'logs';
+    if (sub === 'catalog') { ensureCatalog(); ensureRedCol(false); }
+    if (sub === 'redcol') ensureRedCol(true);
+    if (sub === 'logs') ensureLogs();
+  }
+  $('toolSeg').addEventListener('click', e => {
+    const b = e.target.closest('[data-sub]'); if (!b) return;
+    ensureToolSub(b.dataset.sub);
+  });
+
+  /* 5.0 Red Collectible Gallery (Tab-1 87 Slots) */
+  async function ensureRedCol(force = false) {
+    if (S.redColLoading || (S.redCol && !force)) { if (S.redCol) renderRedCol(); return; }
+    S.redColLoading = true;
+    try {
+      const res = await fetch('/api/red_collection', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      S.redCol = await res.json();
+      renderRedCol();
+      if (S.catalog) renderCatalog();
+    } catch (_) {
+      if ($('redAutoBox')) $('redAutoBox').textContent = '红品图谱加载失败，请点击右上角重试';
+    } finally {
+      S.redColLoading = false;
+    }
+  }
+  function renderRedCol() {
+    const rc = S.redCol; if (!rc) return;
+    const slots = rc.slots || [];
+    const autoCnt = rc.auto_collected_count || 0;
+    const hist = rc.auto_collected_history || [];
+    $('redStatsStrip').innerHTML = [
+      ['已收录', `${rc.owned} / ${rc.total}`, 'pos'],
+      ['还差未收录', `${rc.missing} 件`, rc.missing > 0 ? 'neg' : 'pos'],
+      ['自动发仓累计', `${autoCnt} 件`, autoCnt > 0 ? 'cyan' : ''],
+      ['收录范围', '仅第1页收藏品', ''],
+    ].map(([k,v,c]) => `<div class="stat-box"><div class="k">${k}</div><div class="v tnum ${c}" style="font-size:15px">${v}</div></div>`).join('');
+
+    if (hist.length) {
+      $('redAutoBox').innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:var(--cyan)">最近自动发往研究站仓库记录（共 ${autoCnt} 件）</div>` +
+        `<div style="display:flex;flex-direction:column;gap:4px">${hist.slice(0, 8).map(h =>
+          `<div class="tnum" style="display:flex;justify-content:space-between;gap:8px">
+            <span><span class="tag c" style="margin-right:4px">已发仓</span><strong>${esc(h.label || h.slot)}</strong>${h.est_price?' · '+fmtW(h.est_price):''}${h.room?' · '+esc(h.room):''}</span>
+            <span class="dim">${esc(fmtTime(h.ts))}</span>
+          </div>`
+        ).join('')}</div>`;
+    } else {
+      $('redAutoBox').innerHTML = `<span class="dim">暂无自动入库记录：仅当获拍并开出<strong>第 1 页收藏品未收录红品</strong>且余额满足降场安全线时，会自动勾选发仓并实时显示在此处与对应战绩卡片上（其余分类红品自动折现）。</span>`;
+    }
+
+    const chips = $('redFltChips').querySelectorAll('[data-rf]');
+    chips.forEach(c => {
+      if (c.dataset.rf === 'all') c.textContent = `全部 (${rc.total})`;
+      else if (c.dataset.rf === 'missing') c.textContent = `只看还差 (${rc.missing})`;
+      else if (c.dataset.rf === 'owned') c.textContent = `已收录 (${rc.owned})`;
+      else if (c.dataset.rf === 'auto') c.textContent = `自动入库 (${autoCnt})`;
+    });
+
+    const filtered = slots.filter(s => {
+      if (S.redFlt === 'missing') return !s.owned;
+      if (S.redFlt === 'owned') return s.owned;
+      if (S.redFlt === 'auto') return !!s.auto_collected_ts;
+      return true;
+    });
+    $('redGrid').innerHTML = filtered.map(s => {
+      const isAuto = !!s.auto_collected_ts;
+      const cls = isAuto ? 'is-auto' : (s.owned ? '' : 'is-miss');
+      const bCls = isAuto ? 'auto' : (s.owned ? 'own' : 'miss');
+      const bTxt = isAuto ? '入库' : (s.owned ? '✓' : '缺');
+      const posTxt = `${s.row + 1}排${s.col + 1}格`;
+      const nmTxt = s.name ? `${s.name}${s.price ? ' ' + fmtW(s.price) : ''}` : (s.owned ? '已收录' : '未收录');
+      return `<button type="button" class="red-slot ${cls}" data-red-slot="${esc(s.slot)}" data-red-owned="${s.owned?1:0}" title="${esc(posTxt + ' ' + nmTxt)}">
+        <span class="rs-badge ${bCls}">${bTxt}</span>
+        <img src="/api/red_ref/${esc(s.file)}" alt="${esc(posTxt)}" loading="lazy" decoding="async">
+        <div class="rs-pos tnum">${esc(posTxt)}</div>
+        <div class="rs-name tnum">${esc(nmTxt)}</div>
+      </button>`;
+    }).join('') || '<div class="empty-box" style="grid-column:1/-1">当前筛选无条目</div>';
+  }
+  $('redFltChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-rf]'); if (!b) return;
+    S.redFlt = b.dataset.rf;
+    $('redFltChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderRedCol();
+  });
+  $('btnRedRef').addEventListener('click', () => ensureRedCol(true));
+  $('redGrid').addEventListener('click', async e => {
+    const b = e.target.closest('[data-red-slot]'); if (!b) return;
+    if (!canControl()) return toast('请在本地局域网或解锁 PIN 后手动修改收录状态', 'err');
+    const slot = b.dataset.redSlot;
+    const nextOwned = b.dataset.redOwned !== '1';
+    const r = await sendCtrl({ action: 'toggle_red_slot', slot, owned: nextOwned }, false);
+    if (r) ensureRedCol(true);
+  });
+
+  /* 5a. Catalog */
+  async function ensureCatalog() {
+    if (S.catalog || S.catLoading) return;
+    S.catLoading = true;
+    $('catCount').textContent = '正在加载 341 件藏品图鉴...';
+    try {
+      const res = await fetch('/api/catalog', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      S.catalog = await res.json();
+      buildCatChips();
+      renderCatalog();
+    } catch (_) {
+      $('catCount').textContent = '图鉴加载失败';
+    } finally {
+      S.catLoading = false;
+    }
+  }
+  function buildCatChips() {
+    const c = S.catalog;
+    $('catRarChips').innerHTML = ['all', ...(c.rarities || [])].map(r =>
+      `<button class="chip sm ${r==='all'?'active':''}" data-r="${esc(r)}">${r==='all'?'全部稀有度':esc(r)+' 级'}</button>`
+    ).join('') + `<button class="chip sm" id="catMissRedBtn" data-miss-red="1">只看缺的红品</button>`;
+    $('catClsChips').innerHTML = ['all', ...(c.categories || [])].map(k =>
+      `<button class="chip sm ${k==='all'?'active':''}" data-c="${esc(k)}">${k==='all'?'全部分类':esc(k)}</button>`
+    ).join('');
+    const shps = [...new Set((c.shapes || []).map(normShape))];
+    $('catShpChips').innerHTML = ['all', ...shps].map(s =>
+      `<button class="chip sm ${s==='all'?'active':''}" data-s="${esc(s)}">${s==='all'?'全部占格':esc(s)}</button>`
+    ).join('');
+  }
+  function renderCatalog() {
+    const items = (S.catalog && S.catalog.items) || [];
+    const redMap = (S.redCol && S.redCol.catalog_status) || {};
+    const f = S.catFlt;
+    const q = f.q.trim().toLowerCase();
+    let out = items.filter(it => {
+      const shp = normShape(it.shape);
+      const rs = redMap[String(it.id)];
+      if (f.missOnly && !(rs && !rs.owned)) return false;
+      if (f.rar !== 'all' && it.rarity !== f.rar) return false;
+      if (f.cls !== 'all' && it.category !== f.cls) return false;
+      if (f.shp !== 'all' && shp !== f.shp) return false;
+      if (q && !`#${it.id} ${it.category} ${it.rarity} ${shp} ${it.price} ${(rs&&rs.name)||''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const cmp = {
+      vpt_desc: (a, b) => b.vpt - a.vpt,
+      price_desc: (a, b) => b.price - a.price,
+      price_asc: (a, b) => a.price - b.price,
+      id_asc: (a, b) => a.id - b.id,
+    }[f.sort];
+    if (cmp) out.sort(cmp);
+    const slice = out.slice(0, S.catLimit);
+    $('catCount').textContent = `显示 ${slice.length} / ${out.length} 件（图鉴共 ${items.length} 件）`;
+    $('catGrid').innerHTML = slice.map(it => {
+      const tc = it.rarity === 'Z' ? 'r' : it.rarity === 'S' ? 'a' : it.rarity === 'B' ? 'c' : '';
+      const rs = redMap[String(it.id)];
+      const colTag = rs ? (rs.owned ? '<span class="tag g">✓ 已收</span>' : '<span class="tag r">缺 · 未收录</span>') : '';
+      return `<div class="cat-card">
+        <div class="cat-ico"><img src="/api/icon/${esc(it.icon)}" alt="#${it.id}" loading="lazy" decoding="async"></div>
+        <div class="cat-meta">
+          <div class="cat-top"><span class="tag ${tc}">${esc(it.rarity)}</span>${colTag}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((rs && rs.name) ? rs.name : it.category)}</span></div>
+          <div class="cat-price tnum">${fmtInt(it.price)}</div>
+          <div class="cat-sub tnum">#${it.id} · ${esc(normShape(it.shape))} · ${fmtW(it.vpt)}/格</div>
+        </div>
+      </div>`;
+    }).join('') || '<div class="empty-box" style="grid-column:1/-1">没有匹配的藏品</div>';
+    const left = out.length - slice.length;
+    $('catMoreWrap').hidden = left <= 0;
+    $('btnCatMore').textContent = `加载更多（剩余 ${left} 件）`;
+  }
+  $('catSearch').addEventListener('input', e => { S.catFlt.q = e.target.value; S.catLimit = 48; renderCatalog(); });
+  $('catSort').addEventListener('change', e => { S.catFlt.sort = e.target.value; S.catLimit = 48; renderCatalog(); });
+  $('catRarChips').addEventListener('click', e => {
+    const mb = e.target.closest('[data-miss-red]');
+    if (mb) {
+      S.catFlt.missOnly = !S.catFlt.missOnly;
+      mb.classList.toggle('active', S.catFlt.missOnly);
+      S.catLimit = 48;
+      renderCatalog();
+      return;
+    }
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    S.catFlt.rar = b.dataset.r; S.catLimit = 48;
+    $('catRarChips').querySelectorAll('[data-r]').forEach(c => c.classList.toggle('active', c === b));
+    renderCatalog();
+  });
+  $('catClsChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-c]'); if (!b) return;
+    S.catFlt.cls = b.dataset.c; S.catLimit = 48;
+    $('catClsChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderCatalog();
+  });
+  $('catShpChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    S.catFlt.shp = b.dataset.s; S.catLimit = 48;
+    $('catShpChips').querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === b));
+    renderCatalog();
+  });
+  $('btnCatMore').addEventListener('click', () => { S.catLimit += 48; renderCatalog(); });
+
+  /* 5b. Manual Calc */
+  $('btnCalcDemo').addEventListener('click', () => {
+    $('mRoom').value = '新贵场';
+    $('mBid').value = '950000';
+    $('mUi').value = '90万-180万';
+    $('mClues').value = '包含2件S级藏品\n不含Z级藏品';
+    $('mItems').value = '2x2 S 潮玩\n1x2 A 音像';
+  });
+  $('btnCalcRun').addEventListener('click', async () => {
+    if (isOffline()) return toast('Mac 主机离线，无法运行实时推演引擎', 'err');
+    const btn = $('btnCalcRun');
+    btn.disabled = true; btn.textContent = '推演计算中...';
+    const r = await apiPost('/api/calc', {
+      room: $('mRoom').value,
+      risk_mode: $('mRisk').value,
+      bidder: $('mBidder').value,
+      current_bid: Number($('mBid').value || 0),
+      bids_used: Number($('mUsed').value || 0),
+      seconds_left: Number($('mSec').value || 12),
+      bottom_row: $('mRow').value,
+      ui_range: $('mUi').value,
+      clues_text: $('mClues').value,
+      items_text: $('mItems').value,
+    });
+    btn.disabled = false; btn.textContent = '开始贝叶斯推演';
+    if (!r.ok) return toast(r.data.error || '推演失败', 'err');
+    const { valuation: v, decision: d, parsed_clues: pc, unparsed_clues: uc } = r.data;
+    v.b_star = d.max_optimal_bid;
+    const box = $('calcResult');
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="panel-hd">
+        <div class="panel-title">${esc(d.label)} · 建议 ${fmtInt(d.recommended_bid)}</div>
+        <span class="tag v tnum">上限 ${fmtW(d.max_optimal_bid)}</span>
+      </div>
+      <div style="font-size:12px;color:var(--ink-2);margin-bottom:10px">${esc(d.reason)}</div>
+      <svg id="calcHistSvg" class="chart-svg hist-svg" viewBox="0 0 560 172"></svg>
+      <div class="g4" style="margin-top:10px">
+        <div class="stat-box"><div class="k">期望真值 E[V]</div><div class="v tnum cyan">${fmtInt(v.v_mean)}</div></div>
+        <div class="stat-box"><div class="k">获拍期望净利</div><div class="v tnum ${d.expected_win_profit>=0?'pos':'neg'}">${fmtSigned(d.expected_win_profit)}</div></div>
+        <div class="stat-box"><div class="k">弃标期望返还</div><div class="v tnum">${fmtSigned(d.expected_fold_refund)}</div></div>
+        <div class="stat-box"><div class="k">盈利胜率</div><div class="v tnum">${(d.win_profit_prob*100).toFixed(1)}%</div></div>
+      </div>
+      ${pc && pc.length ? `<div class="chip-wrap" style="margin-top:10px">${pc.map(x=>`<span class="tag g">✓ ${esc(x)}</span>`).join('')}</div>` : ''}
+      ${uc && uc.length ? `<div class="chip-wrap" style="margin-top:6px">${uc.map(x=>`<span class="tag r">未解析：${esc(x)}</span>`).join('')}</div>` : ''}
+    `;
+    renderHistogram($('calcHistSvg'), v, Number($('mBid').value || 0));
+  });
+
+  /* 5c. Logs */
+  async function ensureLogs() {
+    if (isOffline() || !canControl()) {
+      $('logLocked').hidden = false;
+      $('logBody').hidden = true;
+      return;
+    }
+    $('logLocked').hidden = true;
+    $('logBody').hidden = false;
+    try {
+      const res = await fetch('/api/events?limit=120', { credentials: 'same-origin', cache: 'no-store' });
+      if (res.status === 401) {
+        $('logLocked').hidden = false; $('logBody').hidden = true;
+        return;
+      }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      S.logs = await res.json();
+      renderLogs();
+    } catch (_) {
+      $('logList').innerHTML = '<div class="empty-box">日志加载失败</div>';
+    }
+  }
+  function renderLogs() {
+    if (!S.logs) return;
+    const list = $('logList');
+    if (S.logMode === 'ui') {
+      const evs = S.logs.ui_events || [];
+      list.innerHTML = evs.length ? evs.map(e => `<div class="log-row">
+        <div class="log-head"><span class="mono">${esc(e.time || '')}</span><span class="tag ${e.tag==='ok'?'g':e.tag==='warn'?'a':e.tag==='err'?'r':''}">${esc(e.tag || 'info')}</span></div>
+        <div>${esc(e.msg || e.text || JSON.stringify(e))}</div>
+      </div>`).join('') : '<div class="empty-box">暂无 HUD 事件</div>';
+      return;
+    }
+    let evs = S.logs.events || [];
+    if (S.logFilter === 'warn') evs = evs.filter(e => JSON.stringify(e).includes('blocked') || e.event === 'error' || e.level === 'warn');
+    if (S.logFilter === 'click') evs = evs.filter(e => String(e.event || e.action || '').toLowerCase().includes('click') || e.click_diag);
+    list.innerHTML = evs.length ? evs.map(e => {
+      const evName = e.event || e.phase || 'log';
+      const isWarn = JSON.stringify(e).includes('blocked');
+      const msg = e.action || e.message || e.reason || e.status || (e.my_net_profit != null ? `净收益 ${fmtSigned(e.my_net_profit)}` : '');
+      return `<div class="log-row">
+        <div class="log-head"><span class="mono">${esc(fmtTime(e.ts))}</span><span class="tag ${isWarn?'r':''}">${esc(evName)}</span></div>
+        <div class="mono" style="font-size:11px;color:var(--ink-2)">${esc(msg || JSON.stringify(e).slice(0, 180))}</div>
+      </div>`;
+    }).join('') : '<div class="empty-box">没有符合条件的日志</div>';
+  }
+  $('logTypeChips').addEventListener('click', e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    if (b.dataset.lt) {
+      S.logMode = b.dataset.lt;
+      $('logTypeChips').querySelectorAll('[data-lt]').forEach(c => c.classList.toggle('active', c === b));
+    } else if (b.dataset.lf) {
+      S.logFilter = S.logFilter === b.dataset.lf ? 'all' : b.dataset.lf;
+      $('logTypeChips').querySelectorAll('[data-lf]').forEach(c => c.classList.toggle('active', c.dataset.lf === S.logFilter));
+    }
+    renderLogs();
+  });
+  $('btnLogRef').addEventListener('click', () => ensureLogs());
+
+  /* ==================== Boot ==================== */
+  const initTab = validTab(location.hash.slice(1));
+  startSummaryLoop();
+  go(initTab, false);
+})();
+</script>
+</body>
+</html>

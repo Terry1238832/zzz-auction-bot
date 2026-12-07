@@ -50,13 +50,22 @@ class Clue:
 
 
 def _parse_number(s: str) -> Optional[float]:
-    """Parse Chinese/English numbers including commas and 万/w/k/m suffixes."""
-    s = s.strip().replace(",", "").replace("，", "").replace(" ", "")
-    m = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*([万wWkKmM])?$", s)
-    if not m:
+    """Parse Chinese/English numbers including commas, OCR comma->dot glitches (3,840.000), and 万/w/k/m suffixes."""
+    raw = s.strip().replace("，", ",").replace(" ", "")
+    m_unit = re.match(r"^([0-9,\.]+)\s*([万wWkKmM])?$", raw)
+    if not m_unit:
         return None
-    num = float(m.group(1))
-    unit = (m.group(2) or "").lower()
+    num_part = m_unit.group(1)
+    unit = (m_unit.group(2) or "").lower()
+    if not unit and re.match(r"^\d{1,3}(?:[,.]\d{3})+$", num_part):
+        # ZZZ displays integer coin values with 3-digit comma groups; CloudGame compression
+        # often blurs ',' into '.' (e.g. '3,840.000' -> 3,840,000, '48.500' -> 48,500)!
+        num_part = num_part.replace(",", "").replace(".", "")
+    else:
+        num_part = num_part.replace(",", "")
+    if not re.match(r"^[0-9]+(?:\.[0-9]+)?$", num_part):
+        return None
+    num = float(num_part)
     if unit in ("万", "w"):
         num *= 10_000
     elif unit == "k":
@@ -71,7 +80,7 @@ def _extract_numbers(text: str) -> List[float]:
     matches = re.findall(r"[0-9][0-9,\.]*\s*[万wWkKmM]?", cleaned)
     out = []
     for m in matches:
-        v = _parse_number(m)
+        v = _parse_number(m.rstrip("."))
         if v is not None:
             out.append(v)
     return out
@@ -93,6 +102,28 @@ def _detect_rarity(text: str) -> Optional[str]:
     return None
 
 
+def is_avg_value_per_tile_text(text: str) -> bool:
+    """
+    Detect the God-Tier whole-board average-value-per-tile clue in all live ZZZ 3.4 phrasings
+    and common RapidOCR typos (e.g. '所有藏品占每格的均价为?', '所有藏品占每隔的均价为52,400',
+    '所有藏品每格平均价值为?', '单格均价 52400', 'Average value per tile').
+    """
+    clean = text.strip()
+    if not clean:
+        return False
+    low = clean.lower()
+    if ("average value per" in low and "tile" in low) or ("avg" in low and "tile" in low):
+        return True
+    has_per_tile = any(k in clean for k in ("单格", "每格", "每隔", "每各"))
+    has_avg_price = any(k in clean for k in ("均价", "平均", "价值"))
+    if has_per_tile and has_avg_price:
+        return True
+    # Also handle OCR dropping '每' in '所有藏品占格的均价为?' (distinct from '占据4格的藏品均价')
+    if ("占格" in clean and "均价" in clean) and not re.search(r"[0-9]+\s*格", clean):
+        return True
+    return False
+
+
 def classify_clue_question(text: str) -> tuple[Optional[ClueType], Optional[str], Optional[str]]:
     """
     Classify an unrevealed clue card / question template (containing '?'/'？' instead of numbers)
@@ -105,11 +136,7 @@ def classify_clue_question(text: str) -> tuple[Optional[ClueType], Optional[str]
     cat = _detect_category(clean)
     rar = _detect_rarity(clean)
 
-    if (
-        ("单格" in clean and ("平均" in clean or "均价" in clean or "价值" in clean))
-        or ("每格" in clean and ("平均" in clean or "价值" in clean))
-        or ("average value per" in low and "tile" in low)
-    ):
+    if is_avg_value_per_tile_text(clean) and cat is None and rar is None:
         return ClueType.AVG_VALUE_PER_TILE, None, None
     if any(k in clean for k in ("显示", "揭示", "轮廓", "完整信息")):
         return None, cat, rar
@@ -170,12 +197,7 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
     truncated_comma = clean.rstrip("。.").endswith((",", "，"))
 
     # 1. God-Tier Clue: Average value per occupied tile of all items
-    if (
-        ("单格" in clean and ("平均" in clean or "均价" in clean or "价值" in clean))
-        or ("每格" in clean and ("平均" in clean or "价值" in clean))
-        or ("average value per" in low and "tile" in low)
-        or ("avg" in low and "tile" in low)
-    ):
+    if is_avg_value_per_tile_text(clean) and _detect_category(clean) is None and _detect_rarity(clean) is None:
         nums = _extract_numbers(clean)
         if nums and not truncated_comma and nums[-1] >= 100:
             return Clue(
@@ -282,15 +304,17 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
             return Clue(ClueType.TILE_SIZE_COUNT, value=float(int(rest_nums[-1])), tile_size=ts, raw_text=clean, source=source)
 
     # 7. Total occupied tiles / Total items / Max / Min item value
+    # Guard against garbled rarity/category clues (e.g. "所有A级藏品的总数量为13件" OCR'd as "所有我藏品的总数量为13件"!)
+    is_garbled_subset_all = bool(re.search(r"(?:所有|全部)[^藏减品物\s]{1,5}(?:藏品|减品|物品)", clean))
     nums = _extract_numbers(clean)
     if nums:
         val = nums[-1]
         if any(k in clean for k in ("总占格", "共占", "总格数", "占据格")) or "total tiles" in low:
-            if 10 <= val <= 120:
+            if not is_garbled_subset_all and 60 <= val <= 120:
                 return Clue(ClueType.TOTAL_TILES, value=float(int(val)), raw_text=clean, source=source)
             return None
         if any(k in clean for k in ("总数量", "藏品总数", "共有", "总件数")) or "total items" in low:
-            if 5 <= val <= 80:
+            if not is_garbled_subset_all and 18 <= val <= 80:
                 return Clue(ClueType.TOTAL_ITEMS, value=float(int(val)), raw_text=clean, source=source)
             return None
         if any(k in clean for k in ("最高价值", "最贵", "最大价值")) or "highest" in low or "max" in low:

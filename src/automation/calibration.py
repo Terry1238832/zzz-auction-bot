@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 import tkinter as tk
 from PIL import Image, ImageTk
+
+_IS_MACOS = sys.platform == "darwin"
+_CAL_FONT_UI = "PingFang SC" if _IS_MACOS else "Microsoft YaHei"
+_CAL_FONT_MONO = "Menlo" if _IS_MACOS else "Consolas"
 
 
 # Pixel-exact calibrated layout measured directly from live ZZZ 3.4 Cloud (2124x1188, 16:9)!
@@ -22,8 +27,8 @@ DEFAULT_REGIONS: Dict[str, Tuple[float, float, float, float]] = {
     # Top & Global HUD (single-line crisp ROIs for 50ms rec-only OCR!)
     "phase_banner":           (0.350, 0.022, 0.648, 0.088),  # 第X回合 14 线索购买 / 最终拍卖 22 出价阶段
     "balance_bar":            (0.810, 0.024, 0.892, 0.072),  # 右上角余额数字 01433170
-    "ui_valuation_bar":       (0.278, 0.150, 0.455, 0.196),  # 参考估值数字行 159,450 ~ 2,756,200
-    "board_grid":             (0.1422, 0.2214, 0.5603, 0.8443),  # 精确 12列 × 10行 格子区
+    "ui_valuation_bar":       (0.240, 0.150, 0.525, 0.196),  # 参考估值数字行(加宽适配8位数上限如 1,014,500 ~ 16,658,000)
+    "board_grid":             (0.1379, 0.2178, 0.5623, 0.8491),  # 精确 12列 × 10行 格子区(含外框自动对齐)
 
     # Right panel: 3 vertical clue cards (tight single-line text + single-line price + click button!)
     "clue_card_1":            (0.698, 0.236, 0.948, 0.280),  # 线索1 描述文字行(加宽至0.948防长句尾部数字截断!)
@@ -43,8 +48,14 @@ DEFAULT_REGIONS: Dict[str, Tuple[float, float, float, float]] = {
     "neutral_wake_pt":        (0.655, 0.155, 0.695, 0.185),  # 右侧面板顶部空白金属条(唤醒WebRTC零副作用!)
 
     # Right panel: Final Auction (最终拍卖 出价阶段)
-    "bid_1st_row":            (0.795, 0.244, 0.895, 0.296),  # 第1名当前最高价数字
+    "bid_1st_row":            (0.785, 0.244, 0.896, 0.296),  # 第1名当前最高价数字(加宽适配富豪场8位数)
     "bid_1st_badge":          (0.896, 0.244, 0.928, 0.296),  # 第1名右侧角色标识(红色=自己!)
+    "bid_2nd_row":            (0.785, 0.343, 0.896, 0.395),  # 第2名出价数字
+    "bid_2nd_badge":          (0.896, 0.343, 0.928, 0.395),  # 第2名右侧角色标识
+    "bid_3rd_row":            (0.785, 0.442, 0.896, 0.494),  # 第3名出价数字
+    "bid_3rd_badge":          (0.896, 0.442, 0.928, 0.494),  # 第3名右侧角色标识
+    "bid_4th_row":            (0.785, 0.541, 0.896, 0.593),  # 第4名出价数字
+    "bid_4th_badge":          (0.896, 0.541, 0.928, 0.593),  # 第4名右侧角色标识
     "bid_staged_area":        (0.665, 0.622, 0.875, 0.668),  # 「我的出价: 80,000」
     "bid_minus_btn":          (0.605, 0.680, 0.715, 0.810),  # -20,000 按钮
     "bid_plus_small_btn":     (0.720, 0.698, 0.822, 0.752),  # +20,000 文字+点击区
@@ -56,14 +67,32 @@ DEFAULT_REGIONS: Dict[str, Tuple[float, float, float, float]] = {
     # Bottom bar, Settlement & Lobby
     "early_auction_btn":      (0.292, 0.900, 0.572, 0.972),  # 提前竞拍按钮+费用
     "settlement_header":      (0.415, 0.145, 0.585, 0.200),  # 结算弹窗顶部「BID LOST / WON」
+    "settlement_winner_name": (0.215, 0.275, 0.370, 0.328),  # 结算弹窗左上获拍者昵称
     "settlement_box_val":     (0.220, 0.443, 0.320, 0.482),  # 结算弹窗「盲盒价值」数字行
     "settlement_winner_cost": (0.335, 0.443, 0.432, 0.482),  # 结算弹窗「获拍者花费」数字行
-    "settlement_1p_profit":   (0.226, 0.700, 0.288, 0.736),  # 结算弹窗左下1P收益数字(未获拍时)
+    "settlement_winner_prof": (0.255, 0.534, 0.400, 0.574),  # 结算弹窗「获拍者收益」红/绿数字行
+    "settlement_p1_badge":    (0.228, 0.590, 0.256, 0.638),  # 结算弹窗左下第1格自身红人像标
+    "settlement_p2_badge":    (0.298, 0.590, 0.326, 0.638),  # 结算弹窗左下第2格自身红人像标
+    "settlement_p3_badge":    (0.369, 0.590, 0.397, 0.638),  # 结算弹窗左下第3格自身红人像标
+    "settlement_p1_pill":     (0.228, 0.672, 0.284, 0.704),  # 结算弹窗左下第1格 1P/2P/3P/4P 色条
+    "settlement_p2_pill":     (0.298, 0.672, 0.354, 0.704),  # 结算弹窗左下第2格 1P/2P/3P/4P 色条
+    "settlement_p3_pill":     (0.369, 0.672, 0.425, 0.704),  # 结算弹窗左下第3格 1P/2P/3P/4P 色条
+    "settlement_1p_profit":   (0.218, 0.702, 0.292, 0.742),  # 结算弹窗左下第1格玩家收益数字
+    "settlement_2p_profit":   (0.289, 0.702, 0.363, 0.742),  # 结算弹窗左下第2格玩家收益数字
+    "settlement_3p_profit":   (0.360, 0.702, 0.434, 0.742),  # 结算弹窗左下第3格玩家收益数字
     "settlement_next_btn":    (0.440, 0.790, 0.562, 0.845),  # 结算弹窗「下一步」按钮
     "settlement_skip_hint":   (0.445, 0.900, 0.555, 0.942),  # 结算动画底部「点击空白处继续」
     "warehouse_next_btn":     (0.506, 0.738, 0.650, 0.796),  # 获拍后「放入研究站仓库」弹窗右下「下一步」按钮
     "bid_alert_text":         (0.350, 0.455, 0.650, 0.515),  # 出价过低/提示弹窗中央文字「出价过低，请按最新价格重新出价」
     "bid_alert_confirm_btn":  (0.428, 0.556, 0.572, 0.604),  # 出价过低弹窗居中「✓ 确定」按钮
+    "reward_modal_title":     (0.420, 0.360, 0.580, 0.422),  # 「获得」奖励弹窗顶部标题
+    "reward_modal_confirm_btn":(0.428, 0.648, 0.572, 0.703), # 「获得」奖励弹窗居中「✓ 确认」按钮
+    "lobby_task_btn":         (0.260, 0.928, 0.402, 0.980),  # 大厅底部「拍卖任务」(每周/赛季奖励)按钮
+    "lobby_task_badge":       (0.282, 0.912, 0.308, 0.941),  # 「拍卖任务」图标右上角红色三角提示点(实测 x=0.288..0.301 y=0.916..0.937)
+    "task_modal_title":       (0.238, 0.200, 0.340, 0.252),  # 「任务清单」弹窗左上标题
+    "task_modal_row1_btn":    (0.670, 0.330, 0.746, 0.378),  # 「任务清单」第1行状态/领取按钮
+    "task_modal_claim_all":   (0.640, 0.725, 0.752, 0.782),  # 「任务清单」右下「一键领取」按钮
+    "task_modal_close_btn":   (0.706, 0.212, 0.753, 0.264),  # 「任务清单」右上「×」关闭按钮
     "lobby_public_btn":       (0.155, 0.300, 0.355, 0.780),  # 大厅「大众场」卡片
     "lobby_rising_btn":       (0.395, 0.300, 0.600, 0.780),  # 大厅「新贵场」卡片
     "lobby_high_btn":         (0.640, 0.300, 0.845, 0.780),  # 大厅「富豪场」卡片
@@ -158,8 +187,10 @@ class CalibrationWizard:
         self.on_saved = on_saved
         self.orig_w, self.orig_h = screenshot.size
 
-        # Scale screenshot nicely to fit ~1150px wide calibration canvas
-        self.scale = min(1150.0 / max(1, self.orig_w), 720.0 / max(1, self.orig_h), 1.0)
+        # Scale screenshot nicely to fit screen while keeping crisp accuracy
+        max_w = min(1150.0, max(640.0, float(parent.winfo_screenwidth()) - 120.0))
+        max_h = min(720.0, max(420.0, float(parent.winfo_screenheight()) - 160.0))
+        self.scale = min(max_w / max(1, self.orig_w), max_h / max(1, self.orig_h), 1.0)
         self.disp_w = int(round(self.orig_w * self.scale))
         self.disp_h = int(round(self.orig_h * self.scale))
         self.disp_img = screenshot.resize((self.disp_w, self.disp_h), Image.LANCZOS)
@@ -173,19 +204,38 @@ class CalibrationWizard:
         self.win.title("绝区零 拍卖大亨 — 可视化 UI 框选校准")
         self.win.configure(bg="#111827")
         self.win.attributes("-topmost", True)
+        if _IS_MACOS:
+            try:
+                from .mac_driver import apply_macos_dark_titlebar
+                apply_macos_dark_titlebar(self.win)
+            except Exception:
+                pass
 
         top_bar = tk.Frame(self.win, bg="#1F2937", padx=10, pady=8)
         top_bar.pack(fill="x")
         self.prompt_var = tk.StringVar()
         tk.Label(
             top_bar, textvariable=self.prompt_var, fg="#FBBF24", bg="#1F2937",
-            font=("Microsoft YaHei", 11, "bold"),
+            font=(_CAL_FONT_UI, 12 if _IS_MACOS else 11, "bold"),
         ).pack(side="left")
 
         btn_frame = tk.Frame(top_bar, bg="#1F2937")
         btn_frame.pack(side="right")
-        tk.Button(btn_frame, text="跳过此项", command=self._skip, bg="#374151", fg="white", relief="flat", padx=8).pack(side="left", padx=4)
-        tk.Button(btn_frame, text="保存并完成", command=self._save_and_close, bg="#10B981", fg="white", relief="flat", padx=10).pack(side="left", padx=4)
+
+        def _make_flat_btn(label: str, cmd: Callable[[], None], bg: str, hover: str) -> tk.Label:
+            # Native tk.Button ignores bg/fg on macOS Aqua; Label provides consistent dark styling.
+            b = tk.Label(
+                btn_frame, text=label, bg=bg, fg="#FFFFFF",
+                font=(_CAL_FONT_UI, 11 if _IS_MACOS else 9, "bold"),
+                padx=12, pady=5, cursor="hand2",
+            )
+            b.bind("<Button-1>", lambda _e: cmd())
+            b.bind("<Enter>", lambda _e: b.configure(bg=hover))
+            b.bind("<Leave>", lambda _e: b.configure(bg=bg))
+            return b
+
+        _make_flat_btn("跳过此项", self._skip, "#374151", "#4B5563").pack(side="left", padx=4)
+        _make_flat_btn("保存并完成", self._save_and_close, "#10B981", "#059669").pack(side="left", padx=4)
 
         self.canvas = tk.Canvas(self.win, width=self.disp_w, height=self.disp_h, highlightthickness=0, cursor="cross")
         self.canvas.pack(padx=8, pady=8)
@@ -217,7 +267,7 @@ class CalibrationWizard:
             )
             self.canvas.create_text(
                 x1 * self.disp_w + 4, y1 * self.disp_h + 4,
-                text=str(idx + 1), anchor="nw", fill=color, font=("Consolas", 10, "bold"), tags="saved_box",
+                text=str(idx + 1), anchor="nw", fill=color, font=(_CAL_FONT_MONO, 11 if _IS_MACOS else 10, "bold"), tags="saved_box",
             )
 
     def _on_down(self, ev) -> None:

@@ -29,6 +29,7 @@ class BoardItem:
     category: Optional[str] = None                   # Exact category if known
     exact_item_id: Optional[int] = None              # If matched by icon template
     exact_price: Optional[int] = None                # If price directly known
+    is_dashed: bool = False                          # Dashed 1x1 partial hint (shape unknown)
 
     def min_tiles(self) -> int:
         if self.shape:

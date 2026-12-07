@@ -16,6 +16,13 @@ data/screen_probe.png
 data/match_history.jsonl
 data/match_results.jsonl
 data/supervisor.log
+data/app_launch.log
+data/.hud.pid
+data/.web_admin.json
+data/web_admin_pin.txt
+data/user_config.json
+data/settlement_shots/
+data/tunnel.log
 data/restart.flag
 *.tmp
 *.tmp.*

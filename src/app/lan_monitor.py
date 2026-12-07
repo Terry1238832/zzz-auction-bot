@@ -13,15 +13,23 @@ Provides:
 from __future__ import annotations
 
 import io
+import secrets
+import hmac
+import hashlib
+import gzip
 import json
 import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import csv
+import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageDraw
 
@@ -355,34 +363,90 @@ def detect_lan_ipv4_candidates() -> List[str]:
         seen.add(ip)
         ranked.append((prio, ip))
 
-    # Method 1: Parse `ipconfig` to identify adapters that actually have an IPv4 Default Gateway!
-    try:
-        out = subprocess.check_output(
-            ["ipconfig"],
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            timeout=2.5,
-        )
-        text = out.decode("gbk", errors="ignore")
-        blocks = re.split(r"\r?\n(?=\S)", text)
-        for blk in blocks:
-            blk_l = blk.lower()
-            is_virtual = any(k in blk_l for k in ("vmware", "virtualbox", "vethernet", "wsl", "radmin", "tap-", "tun", "clash", "mihomo", "wireguard", "tailscale", "zerotier"))
-            ips = re.findall(r"IPv4[^:\n]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", blk)
-            has_gw = bool(re.search(r"(?:默认网关|Default Gateway)[^:\n]*:\s*[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", blk))
-            for ip in ips:
-                if has_gw and not is_virtual and _is_rfc1918(ip):
-                    add(ip, 10)
-                elif has_gw and _is_rfc1918(ip):
-                    add(ip, 25)
-                elif not is_virtual and _is_rfc1918(ip) and not ip.endswith(".1"):
-                    add(ip, 40)
-                elif _is_rfc1918(ip) and not ip.endswith(".1"):
-                    add(ip, 70)
-                elif _is_rfc1918(ip):
-                    add(ip, 90)
-    except Exception:
-        pass
+    # Method 1a (macOS): Parse `route` + `ifconfig` so real Wi-Fi/Ethernet (`en0`..) beat VPN/Clash `utun*`!
+    if sys.platform == "darwin":
+        default_iface = ""
+        try:
+            r_out = subprocess.check_output(
+                ["route", "-n", "get", "default"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.0,
+            )
+            m_if = re.search(r"interface:\s*(\S+)", r_out)
+            if m_if:
+                default_iface = m_if.group(1).strip()
+        except Exception:
+            pass
+
+        try:
+            if_out = subprocess.check_output(
+                ["ifconfig"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.5,
+            )
+            blocks = re.split(r"\n(?=[a-zA-Z0-9]+:)", if_out)
+            virt_prefixes = (
+                "lo", "utun", "awdl", "llw", "anpi", "ap", "bridge",
+                "vmnet", "vmenet", "feth", "gif", "stf", "ppp", "ipsec", "tun", "tap",
+            )
+            for blk in blocks:
+                m_hdr = re.match(r"^([a-zA-Z0-9]+):\s+flags=\d+<([^>]*)>", blk)
+                if not m_hdr:
+                    continue
+                iface, flags = m_hdr.group(1), m_hdr.group(2)
+                if "UP" not in flags or "RUNNING" not in flags:
+                    continue
+                is_virtual = iface.startswith(virt_prefixes)
+                is_en = bool(re.match(r"^en\d+$", iface))
+                ips = re.findall(r"^\s+inet\s+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\b", blk, flags=re.M)
+                for ip in ips:
+                    if not _is_rfc1918(ip):
+                        continue
+                    if is_en and iface == default_iface:
+                        add(ip, 5)
+                    elif iface == "en0":
+                        add(ip, 10)
+                    elif is_en and not ip.endswith(".1"):
+                        add(ip, 14)
+                    elif not is_virtual and not ip.endswith(".1"):
+                        add(ip, 30)
+                    elif not is_virtual:
+                        add(ip, 65)
+                    else:
+                        add(ip, 85)
+        except Exception:
+            pass
+    elif sys.platform == "win32":
+        # Method 1b (Windows): Parse `ipconfig` to identify adapters with an IPv4 Default Gateway!
+        try:
+            out = subprocess.check_output(
+                ["ipconfig"],
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=2.5,
+            )
+            text = out.decode("gbk", errors="ignore")
+            blocks = re.split(r"\r?\n(?=\S)", text)
+            for blk in blocks:
+                blk_l = blk.lower()
+                is_virtual = any(k in blk_l for k in ("vmware", "virtualbox", "vethernet", "wsl", "radmin", "tap-", "tun", "clash", "mihomo", "wireguard", "tailscale", "zerotier"))
+                ips = re.findall(r"IPv4[^:\n]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", blk)
+                has_gw = bool(re.search(r"(?:默认网关|Default Gateway)[^:\n]*:\s*[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", blk))
+                for ip in ips:
+                    if has_gw and not is_virtual and _is_rfc1918(ip):
+                        add(ip, 10)
+                    elif has_gw and _is_rfc1918(ip):
+                        add(ip, 25)
+                    elif not is_virtual and _is_rfc1918(ip) and not ip.endswith(".1"):
+                        add(ip, 40)
+                    elif _is_rfc1918(ip) and not ip.endswith(".1"):
+                        add(ip, 70)
+                    elif _is_rfc1918(ip):
+                        add(ip, 90)
+        except Exception:
+            pass
 
     # Method 2: UDP route probe (does not transmit any packet)
     try:
@@ -416,650 +480,247 @@ def detect_lan_ipv4_candidates() -> List[str]:
 
 
 # ============================================================================
-# 3. Mobile-First Read-Only ZZZ Tactical Web Dashboard HTML
+# 3. Mobile Console Asset Loader & Admin PIN Auth (Public-Site Safe)
 # ============================================================================
-MOBILE_DASHBOARD_HTML = r"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
-<title>PHAETHON // 拍卖大亨实时监控</title>
-<style>
-  :root {
-    --bg: #0B0E14; --surf: #121722; --alt: #171E2E; --bd: #253047;
-    --lime: #D4FF00; --lime-bg: #1D2408; --cyan: #38BDF8; --green: #22C55E;
-    --red: #F43F5E; --amber: #F59E0B; --fg: #F1F5F9; --sub: #94A3B8; --dim: #64748B;
-  }
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body {
-    margin: 0; padding: 12px 12px 28px; background: var(--bg); color: var(--fg);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    line-height: 1.4;
-  }
-  .wrap { max-width: 680px; margin: 0 auto; }
-  .hdr {
-    display: flex; justify-content: space-between; align-items: center; gap: 8px;
-    padding: 12px 14px; background: #07090D; border: 1px solid var(--bd); border-radius: 14px;
-    margin-bottom: 10px;
-  }
-  .brand { display: flex; align-items: center; gap: 8px; }
-  .tag {
-    background: var(--lime); color: #0B0E14; font-weight: 800; font-size: 11px;
-    padding: 2px 7px; border-radius: 5px; letter-spacing: 0.5px; font-family: ui-monospace, monospace;
-  }
-  .title { font-weight: 700; font-size: 15px; }
-  .sub { font-size: 11px; color: var(--sub); margin-top: 2px; }
-  .pill {
-    font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
-    background: #0E291B; color: var(--green); border: 1px solid #1E4D32; white-space: nowrap;
-  }
-  .pill.warn { background: #2E210C; color: var(--amber); border-color: #5C4217; }
-  .pill.err { background: #2E121B; color: var(--red); border-color: #5E2235; }
-  .wallet-bar {
-    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
-    background: var(--surf); border: 1px solid var(--bd); border-radius: 14px; padding: 12px 14px;
-    margin-bottom: 10px;
-  }
-  .wallet-num { font-size: 24px; font-weight: 800; color: var(--lime); font-family: ui-monospace, monospace; }
-  .room-badge {
-    font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 8px;
-    background: var(--alt); color: var(--cyan); border: 1px solid var(--bd);
-  }
-  .prog-wrap { width: 100%; margin-top: 4px; }
-  .prog-lbl { display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); margin-bottom: 4px; }
-  .prog-track { width: 100%; height: 7px; background: #080B10; border-radius: 99px; overflow: hidden; }
-  .prog-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--lime)); border-radius: 99px; transition: width 0.4s; }
-  .grid4 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
-  .kpi {
-    background: var(--surf); border: 1px solid var(--bd); border-radius: 12px; padding: 10px 12px;
-  }
-  .kpi-t { font-size: 11px; color: var(--sub); }
-  .kpi-v { font-size: 18px; font-weight: 800; font-family: ui-monospace, monospace; margin: 3px 0 2px; }
-  .kpi-s { font-size: 11px; color: var(--dim); }
-  .card {
-    background: var(--surf); border: 1px solid var(--bd); border-radius: 14px;
-    padding: 12px 14px; margin-bottom: 10px;
-  }
-  .card-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-  .card-t { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
-  .card-t::before { content: ""; width: 3px; height: 13px; background: var(--lime); border-radius: 2px; }
-  .card-sub { font-size: 11px; color: var(--dim); }
-  .hero {
-    border-left: 4px solid var(--lime); padding-left: 10px;
-  }
-  .hero-act { font-size: 16px; font-weight: 800; margin: 3px 0; }
-  .hero-rsn { font-size: 12px; color: var(--sub); }
-  .gauge-meta { display: flex; justify-content: space-between; font-size: 11px; font-family: ui-monospace, monospace; color: var(--sub); margin: 8px 0 4px; flex-wrap: wrap; gap: 6px; }
-  .gauge-track { position: relative; height: 12px; background: #080B10; border-radius: 99px; overflow: hidden; border: 1px solid var(--bd); }
-  .gauge-fill { position: absolute; top: 0; bottom: 0; background: rgba(56,189,248,0.28); border-radius: 99px; }
-  .gauge-pin { position: absolute; top: -1px; bottom: -1px; width: 3px; border-radius: 2px; }
-  .screen-box { position: relative; background: #080B10; border-radius: 10px; overflow: hidden; border: 1px solid var(--bd); }
-  .screen-box img { width: 100%; display: block; object-fit: contain; }
-  .btn-sm {
-    background: var(--alt); color: var(--fg); border: 1px solid var(--bd); border-radius: 7px;
-    padding: 4px 10px; font-size: 11px; font-weight: 600; cursor: pointer;
-  }
-  .btn-sm.on { background: var(--lime-bg); color: var(--lime); border-color: var(--lime); }
-  .seg-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-  .seg-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-  .seg-btn {
-    background: #0D121B; color: var(--sub); border: 1px solid var(--bd); border-radius: 7px;
-    padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
-  }
-  .seg-btn.active { background: var(--lime-bg); color: var(--lime); border-color: var(--lime); }
-  .seg-btn.cyan.active { background: #10253A; color: var(--cyan); border-color: var(--cyan); }
-  .chart-stats {
-    display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap;
-    font-size: 11px; color: var(--sub); font-family: ui-monospace, monospace;
-    margin-bottom: 6px; padding: 5px 8px; background: #0B1019; border-radius: 8px; border: 1px solid rgba(37,48,71,0.6);
-  }
-  .tbl-wrap {
-    max-height: 520px; overflow-y: auto; -webkit-overflow-scrolling: touch;
-    border-radius: 10px; border: 1px solid rgba(37,48,71,0.65); background: #0C111B;
-  }
-  .tbl-wrap.expanded { max-height: none; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th {
-    position: sticky; top: 0; z-index: 2; background: #121A28;
-    text-align: left; color: var(--dim); font-weight: 600; padding: 7px 6px;
-    border-bottom: 1px solid var(--bd); font-size: 11px;
-  }
-  td { padding: 7px 6px; border-bottom: 1px solid rgba(37,48,71,0.45); font-family: ui-monospace, monospace; vertical-align: top; }
-  td.cn { font-family: inherit; }
-  .sub-cell { font-size: 10px; color: var(--dim); margin-top: 2px; font-family: ui-monospace, monospace; }
-  .hist-foot { display: flex; justify-content: center; gap: 8px; margin-top: 8px; }
-  .pos { color: var(--green); font-weight: 700; }
-  .lime { color: var(--lime); font-weight: 700; }
-  .neg { color: var(--red); font-weight: 700; }
-  .muted { color: var(--sub); }
-  .log-list { max-height: 190px; overflow-y: auto; font-size: 11px; font-family: ui-monospace, monospace; }
-  .log-row { padding: 4px 0; border-bottom: 1px solid rgba(37,48,71,0.35); color: #CBD5E1; }
-  .log-ts { color: var(--dim); margin-right: 6px; }
-  .foot { text-align: center; font-size: 11px; color: var(--dim); margin-top: 8px; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="hdr">
-    <div>
-      <div class="brand"><span class="tag">PHAETHON</span><span class="title">拍卖大亨 · 局域网实时监控</span></div>
-      <div class="sub" id="hdrSub">正在连接电脑端...</div>
-    </div>
-    <span class="pill" id="livePill">● 连接中</span>
-  </div>
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT_DIR = os.path.abspath(os.path.join(_APP_DIR, "..", ".."))
+_CONSOLE_HTML_PATH = os.path.join(_APP_DIR, "mobile_console.html")
+_APP_ICON_PATH = os.path.join(_ROOT_DIR, "assets", "AppIcon.png")
+_ICONS_DIR = os.path.join(_ROOT_DIR, "data", "icons")
+_AUTH_PATH = os.path.join(_ROOT_DIR, "data", ".web_admin.json")
 
-  <div class="wallet-bar">
-    <div>
-      <div class="kpi-t">当前竞拍硬币余额</div>
-      <div class="wallet-num" id="walletVal">--</div>
-    </div>
-    <div style="text-align:right">
-      <div class="room-badge" id="roomBadge">--</div>
-      <div class="sub" id="phaseBadge" style="margin-top:4px">--</div>
-    </div>
-    <div class="prog-wrap" id="progWrap" style="display:none">
-      <div class="prog-lbl"><span id="progLeft">升场进度</span><span id="progRight">--</span></div>
-      <div class="prog-track"><div class="prog-fill" id="progFill" style="width:0%"></div></div>
-    </div>
-  </div>
+_HTML_CACHE: Tuple[float, bytes, bytes] = (0.0, b"", b"")  # (mtime, raw, gzipped)
 
-  <div class="grid4">
-    <div class="kpi"><div class="kpi-t">累计净收益</div><div class="kpi-v" id="kNet">--</div><div class="kpi-s" id="kNetSub">--</div></div>
-    <div class="kpi"><div class="kpi-t">获拍 / 弃标</div><div class="kpi-v" id="kWL" style="color:var(--lime)">--</div><div class="kpi-s" id="kWLSub">--</div></div>
-    <div class="kpi"><div class="kpi-t">场均净收益</div><div class="kpi-v" id="kAvg" style="color:var(--cyan)">--</div><div class="kpi-s" id="kAvgSub">--</div></div>
-    <div class="kpi"><div class="kpi-t">当前阶段</div><div class="kpi-v" id="kStage" style="font-size:15px">--</div><div class="kpi-s" id="kStageSub">--</div></div>
-  </div>
 
-  <div class="card">
-    <div class="card-h"><span class="card-t">当前模型决策与估值</span><span class="card-sub" id="valTag">--</span></div>
-    <div class="hero" id="heroBox">
-      <div class="hero-act" id="heroTitle">等待进入对局...</div>
-      <div class="hero-rsn" id="heroReason">只读监控模式，每 2 秒自动同步电脑端状态</div>
-    </div>
-    <div class="gauge-meta" id="gaugeMeta"></div>
-    <div class="gauge-track" id="gaugeTrack" style="display:none">
-      <div class="gauge-fill" id="gFill"></div>
-      <div class="gauge-pin" id="gMean" style="background:var(--cyan)"></div>
-      <div class="gauge-pin" id="gBstar" style="background:var(--lime)"></div>
-      <div class="gauge-pin" id="gCurr" style="background:var(--red)"></div>
-    </div>
-  </div>
+def _load_mobile_console_bytes() -> Tuple[bytes, bytes]:
+    global _HTML_CACHE
+    try:
+        mt = os.path.getmtime(_CONSOLE_HTML_PATH)
+        if _HTML_CACHE[1] and _HTML_CACHE[0] == mt:
+            return _HTML_CACHE[1], _HTML_CACHE[2]
+        with open(_CONSOLE_HTML_PATH, "rb") as f:
+            data = f.read()
+        gz = gzip.compress(data, compresslevel=6)
+        _HTML_CACHE = (mt, data, gz)
+        return data, gz
+    except OSError:
+        raw = b"<!doctype html><meta charset=utf-8><body style=\"background:#080a0f;color:#f1f5f9;font-family:sans-serif;padding:24px\">PHAETHON mobile_console.html missing.</body>"
+        return raw, gzip.compress(raw)
 
-  <div class="card">
-    <div class="card-h">
-      <span class="card-t" id="eqTitle">累计净收益曲线</span>
-      <div class="seg-group">
-        <button class="seg-btn cyan active" id="mCum" onclick="setChartMode('cum')">累计收益</button>
-        <button class="seg-btn cyan" id="mBal" onclick="setChartMode('bal')">余额走势</button>
-      </div>
-    </div>
-    <div class="seg-row">
-      <div class="seg-group">
-        <button class="seg-btn active" id="rAll" onclick="setChartRange('all')">全部</button>
-        <button class="seg-btn" id="r100" onclick="setChartRange('100')">近 100 局</button>
-        <button class="seg-btn" id="r30" onclick="setChartRange('30')">近 30 局</button>
-      </div>
-      <span class="card-sub" id="eqSub">全部 0 局</span>
-    </div>
-    <div class="chart-stats" id="eqStats">等待加载历史曲线...</div>
-    <svg id="eqSvg" viewBox="0 0 600 175" style="width:100%;height:165px;display:block;background:#080B10;border-radius:10px;border:1px solid var(--bd)"></svg>
-  </div>
 
-  <div class="card">
-    <div class="card-h">
-      <span class="card-t">实时游戏画面预览</span>
-      <button class="btn-sm on" id="btnScreen" onclick="toggleScreen()">实时刷新: 开</button>
-    </div>
-    <div class="screen-box" id="screenBox">
-      <img id="screenImg" alt="游戏实时画面" />
-    </div>
-  </div>
+def _load_or_init_auth_secret() -> Dict[str, str]:
+    """Load or generate per-host Admin PIN & HMAC signing key for external web control."""
+    env_pin = os.environ.get("PHAETHON_ADMIN_PIN", "").strip()
+    if os.path.exists(_AUTH_PATH):
+        try:
+            with open(_AUTH_PATH, "r", encoding="utf-8") as f:
+                obj = json.load(f)
+            if isinstance(obj, dict) and obj.get("secret") and (env_pin or obj.get("pin")):
+                return {
+                    "pin": env_pin or str(obj["pin"]),
+                    "secret": str(obj["secret"]),
+                }
+        except Exception:
+            pass
+    pin = env_pin or f"{secrets.randbelow(900000) + 100000}"
+    secret = secrets.token_hex(32)
+    try:
+        os.makedirs(os.path.dirname(_AUTH_PATH), exist_ok=True)
+        fd = os.open(_AUTH_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"pin": pin, "secret": secret}, f, indent=2)
+    except OSError:
+        pass
+    return {"pin": pin, "secret": secret}
 
-  <div class="card">
-    <div class="card-h">
-      <span class="card-t">全部历史对局记录</span>
-      <span class="card-sub" id="histCount">--</span>
-    </div>
-    <div class="seg-row">
-      <div class="seg-group">
-        <button class="seg-btn active" id="fAll" onclick="setHistFilter('all')">全部</button>
-        <button class="seg-btn" id="fWon" onclick="setHistFilter('won')">获拍</button>
-        <button class="seg-btn" id="fBig" onclick="setHistFilter('big')">大额≥3万</button>
-        <button class="seg-btn" id="fLoss" onclick="setHistFilter('loss')">亏损</button>
-      </div>
-      <button class="seg-btn" id="btnExpandBox" onclick="toggleHistExpand()">展开全页</button>
-    </div>
-    <div class="tbl-wrap" id="histWrap">
-      <table>
-        <thead><tr><th style="width:42px">#</th><th style="width:62px">时间</th><th>场次 / 战果</th><th style="text-align:right">净收益 / 余额</th></tr></thead>
-        <tbody id="histBody"><tr><td colspan="4" class="muted">暂无对局记录</td></tr></tbody>
-      </table>
-    </div>
-    <div class="hist-foot" id="histFoot" style="display:none"></div>
-  </div>
 
-  <div class="card">
-    <div class="card-h"><span class="card-t">最近执行日志</span><span class="card-sub">最新 15 条</span></div>
-    <div class="log-list" id="logList"></div>
-  </div>
+def _sign_session(secret: str, ttl_sec: int = 86400 * 7) -> str:
+    exp = int(time.time()) + ttl_sec
+    nonce = secrets.token_hex(8)
+    msg = f"{exp}.{nonce}".encode("ascii")
+    sig = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+    return f"{exp}.{nonce}.{sig}"
 
-  <div class="foot">PHAETHON 局域网只读监控 · 仅限同 Wi-Fi 查看进度 · <span id="lastSync">--</span></div>
-</div>
 
-<script>
-let screenOn = true;
-let chartRange = 'all';   // 'all' | '100' | '30'
-let chartMode = 'cum';    // 'cum' | 'bal'
-let histFilter = 'all';   // 'all' | 'won' | 'big' | 'loss'
-let histShowAll = false;
-let histExpandedBox = false;
-let lastData = null;
-let lastHistSig = '';
+def _verify_session(secret: str, token: str) -> bool:
+    if not token or token.count(".") != 2:
+        return False
+    exp_s, nonce, sig = token.split(".", 2)
+    try:
+        exp = int(exp_s)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    msg = f"{exp_s}.{nonce}".encode("ascii")
+    expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(sig, expected)
 
-function fmt(n) { return (n === null || n === undefined) ? '--' : Number(n).toLocaleString('en-US'); }
-function fmtSigned(n) {
-  if (n === null || n === undefined) return '--';
-  n = Math.round(Number(n));
-  return (n > 0 ? '+' : '') + n.toLocaleString('en-US');
-}
-function fmtWan(n, signed) {
-  if (n === null || n === undefined) return '--';
-  const v = Number(n);
-  const abs = Math.abs(v);
-  const sign = signed ? (v > 0 ? '+' : (v < 0 ? '-' : '')) : (v < 0 ? '-' : '');
-  if (abs >= 1000000) return sign + (abs / 10000).toFixed(1) + '万';
-  if (abs >= 10000) return sign + (abs / 10000).toFixed(1) + '万';
-  if (abs >= 1000) return sign + (abs / 1000).toFixed(1) + 'k';
-  return sign + Math.round(abs);
-}
-function fmtTime(ts) {
-  if (!ts) return '--';
-  const d = new Date(ts * 1000);
-  return d.toTimeString().slice(0, 8);
-}
-function fmtMatchTime(ts, refDayKey) {
-  if (!ts) return '--';
-  const d = new Date(ts * 1000);
-  const hm = String(d.getHours()).padStart(2,'0') + ':' + String(d.getMinutes()).padStart(2,'0');
-  const dayKey = `${d.getMonth()+1}/${d.getDate()}`;
-  if (refDayKey && dayKey !== refDayKey) {
-    return `${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')} ${hm}`;
-  }
-  return hm;
-}
 
-function toggleScreen() {
-  screenOn = !screenOn;
-  const b = document.getElementById('btnScreen');
-  b.textContent = '实时刷新: ' + (screenOn ? '开' : '暂停');
-  b.className = 'btn-sm' + (screenOn ? ' on' : '');
-  document.getElementById('screenBox').style.opacity = screenOn ? '1' : '0.45';
-  if (screenOn) refreshFrame();
-}
+def _parse_cookie(header_val: str, name: str) -> str:
+    for part in (header_val or "").split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() == name:
+                return v.strip()
+    return ""
 
-function refreshFrame() {
-  if (!screenOn) return;
-  document.getElementById('screenImg').src = '/api/frame.jpg?t=' + Date.now();
-}
 
-function setChartRange(r) {
-  chartRange = r;
-  document.getElementById('rAll').className = 'seg-btn' + (r === 'all' ? ' active' : '');
-  document.getElementById('r100').className = 'seg-btn' + (r === '100' ? ' active' : '');
-  document.getElementById('r30').className = 'seg-btn' + (r === '30' ? ' active' : '');
-  if (lastData) drawEquity(lastData.profits || [], lastData.balances || []);
-}
+def _is_lan_client(ip: str) -> bool:
+    ip = (ip or "").strip()
+    if ip.startswith("::ffff:"):
+        ip = ip[7:]
+    if ip in ("127.0.0.1", "::1", "localhost"):
+        return True
+    if ip.startswith("127.") or ip.startswith("169.254.") or ip.startswith("fe80:"):
+        return True
+    return _is_rfc1918(ip)
 
-function setChartMode(m) {
-  chartMode = m;
-  document.getElementById('mCum').className = 'seg-btn cyan' + (m === 'cum' ? ' active' : '');
-  document.getElementById('mBal').className = 'seg-btn cyan' + (m === 'bal' ? ' active' : '');
-  document.getElementById('eqTitle').textContent = (m === 'cum') ? '累计净收益曲线' : '账户实际余额曲线';
-  if (lastData) drawEquity(lastData.profits || [], lastData.balances || []);
-}
 
-function setHistFilter(f) {
-  histFilter = f;
-  histShowAll = false;
-  ['all','won','big','loss'].forEach(k => {
-    const id = 'f' + k.charAt(0).toUpperCase() + k.slice(1);
-    document.getElementById(id).className = 'seg-btn' + (f === k ? ' active' : '');
-  });
-  lastHistSig = '';
-  if (lastData) renderHistoryTable(lastData, true);
-}
+def _read_jsonl_tail(path: str, limit: int = 120) -> List[Dict[str, Any]]:
+    if not path or not os.path.exists(path):
+        return []
+    limit = max(1, min(500, int(limit)))
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            chunk = min(size, 262144)
+            f.seek(max(0, size - chunk))
+            raw = f.read().decode("utf-8", errors="ignore")
+        lines = raw.splitlines()
+        if size > chunk and lines:
+            lines = lines[1:]
+        out: List[Dict[str, Any]] = []
+        for line in reversed(lines):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    out.append(obj)
+                    if len(out) >= limit:
+                        break
+            except Exception:
+                continue
+        return out
+    except OSError:
+        return []
 
-function toggleHistExpand() {
-  histExpandedBox = !histExpandedBox;
-  const wrap = document.getElementById('histWrap');
-  const btn = document.getElementById('btnExpandBox');
-  wrap.className = 'tbl-wrap' + (histExpandedBox ? ' expanded' : '');
-  btn.textContent = histExpandedBox ? '折叠滚屏' : '展开全页';
-  btn.className = 'seg-btn' + (histExpandedBox ? ' active' : '');
-}
 
-function showAllHistRows() {
-  histShowAll = true;
-  lastHistSig = '';
-  if (lastData) renderHistoryTable(lastData, true);
-}
+def _format_matches_csv(rows: List[Dict[str, Any]]) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["序号", "时间", "场次", "是否获拍", "盲盒真值", "模型估价", "模型上限B*", "获拍者", "获拍花费", "获拍者收益", "我方净收益", "入场费", "线索费", "局后余额", "4人明细", "来源"])
+    for i, r in enumerate(rows, 1):
+        ts = r.get("ts")
+        t_str = datetime.datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
+        rm_name = str(r.get("room", ""))
+        ef_map = {"大众场": 0, "新贵场": 50000, "富豪场": 100000}
+        ef_val = ef_map.get(rm_name, 0)
+        sk_val = int(r.get("sunk_cost") or 0)
+        cl_val = max(0, sk_val - ef_val)
+        players_txt = ""
+        if isinstance(r.get("players"), list):
+            parts = []
+            for p_it in r["players"]:
+                tag = p_it.get("player") or ("获拍者" if p_it.get("role") == "winner" else "?")
+                nm = f"({p_it['name']})" if p_it.get("name") else ("(我)" if p_it.get("is_self") else "")
+                bid_s = f"出价{p_it['bid']}" if p_it.get("bid") is not None else ""
+                pr_s = f"盈亏{p_it['profit']:+d}" if isinstance(p_it.get("profit"), (int, float)) else ""
+                parts.append(f"{tag}{nm}:{bid_s}/{pr_s}")
+            players_txt = " | ".join(parts)
+        w.writerow([
+            i,
+            t_str,
+            rm_name,
+            "获拍" if r.get("won") else "未拍",
+            "" if r.get("box_value") is None else r.get("box_value"),
+            "" if r.get("model_v_mean") is None else round(float(r.get("model_v_mean")), 1),
+            "" if r.get("model_b_star") is None else r.get("model_b_star"),
+            r.get("winner_name") or "",
+            "" if r.get("winner_cost") is None else r.get("winner_cost"),
+            "" if r.get("winner_profit") is None else r.get("winner_profit"),
+            r.get("my_net_profit", r.get("profit", 0)),
+            ef_val,
+            cl_val,
+            "" if r.get("balance_after") is None else r.get("balance_after"),
+            players_txt,
+            r.get("source", ""),
+        ])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
-function drawEquity(profits, balances) {
-  const svg = document.getElementById('eqSvg');
-  const statsEl = document.getElementById('eqStats');
-  const subEl = document.getElementById('eqSub');
-  if (!profits || profits.length === 0) {
-    svg.innerHTML = '<text x="300" y="92" fill="#64748B" font-size="13" text-anchor="middle">等待对局结算后生成收益曲线...</text>';
-    statsEl.textContent = '暂无历史对局数据';
-    subEl.textContent = '共 0 局';
-    return;
-  }
 
-  const totalN = profits.length;
-  const limitN = chartRange === '30' ? 30 : (chartRange === '100' ? 100 : totalN);
-  const startIdx = Math.max(0, totalN - limitN);
-  const W = 600, H = 175, padL = 58, padR = 14, padT = 16, padB = 22;
-
-  if (chartMode === 'bal') {
-    const ptsRaw = [];
-    for (let i = startIdx; i < totalN; i++) {
-      const b = balances && balances[i];
-      if (b !== null && b !== undefined && Number(b) > 0) {
-        ptsRaw.push({ seq: i + 1, val: Number(b) });
-      }
-    }
-    if (ptsRaw.length === 0) {
-      svg.innerHTML = '<text x="300" y="92" fill="#64748B" font-size="13" text-anchor="middle">暂无余额历史记录</text>';
-      statsEl.textContent = '暂无余额数据';
-      return;
-    }
-    const vals = ptsRaw.map(p => p.val);
-    const minRaw = Math.min(...vals), maxRaw = Math.max(...vals);
-    const spanRaw = Math.max(10000, maxRaw - minRaw);
-    const minV = Math.max(0, minRaw - spanRaw * 0.12);
-    const maxV = maxRaw + spanRaw * 0.12;
-    const span = Math.max(1, maxV - minV);
-    const yOf = v => padT + (maxV - v) / span * (H - padT - padB);
-    const n = ptsRaw.length;
-    const xOf = i => n === 1 ? (padL + W - padR) / 2 : padL + i * (W - padL - padR) / (n - 1);
-
-    const deltaBal = vals[vals.length - 1] - vals[0];
-    const deltaCol = deltaBal >= 0 ? 'var(--green)' : 'var(--red)';
-    subEl.textContent = `#${ptsRaw[0].seq} ~ #${ptsRaw[n - 1].seq} (${n} 局)`;
-    statsEl.innerHTML =
-      `<span>区间变化 <b style="color:${deltaCol}">${fmtSigned(deltaBal)}</b></span>` +
-      `<span>最高 <b>${fmtWan(maxRaw, false)}</b></span>` +
-      `<span>最低 <b>${fmtWan(minRaw, false)}</b></span>`;
-
-    let html = `<defs><linearGradient id="balGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/><stop offset="100%" stop-color="#38BDF8" stop-opacity="0.02"/></linearGradient></defs>`;
-    [0, 0.5, 1].forEach(frac => {
-      const gv = minV + frac * (maxV - minV);
-      const gy = yOf(gv);
-      html += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W-padR}" y2="${gy.toFixed(1)}" stroke="#1E293B" stroke-dasharray="3 4"/>`;
-      html += `<text x="${padL - 6}" y="${(gy + 3.5).toFixed(1)}" fill="#64748B" font-size="10" text-anchor="end">${fmtWan(gv, false)}</text>`;
-    });
-    const linePts = ptsRaw.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.val).toFixed(1)}`).join(' ');
-    const baseY = (H - padB).toFixed(1);
-    const areaPts = `${xOf(0).toFixed(1)},${baseY} ${linePts} ${xOf(n - 1).toFixed(1)},${baseY}`;
-    html += `<polygon points="${areaPts}" fill="url(#balGrad)"/>`;
-    html += `<polyline fill="none" stroke="#38BDF8" stroke-width="2.4" stroke-linejoin="round" points="${linePts}"/>`;
-    const lastX = xOf(n - 1), lastY = yOf(vals[n - 1]);
-    html += `<circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="4" fill="#D4FF00" stroke="#080B10" stroke-width="1.5"/>`;
-    // X-axis sequence ticks
-    const midIdx = Math.floor((n - 1) / 2);
-    html += `<text x="${padL}" y="${H - 5}" fill="#64748B" font-size="10" text-anchor="start">#${ptsRaw[0].seq}</text>`;
-    if (n > 2) html += `<text x="${xOf(midIdx).toFixed(1)}" y="${H - 5}" fill="#64748B" font-size="10" text-anchor="middle">#${ptsRaw[midIdx].seq}</text>`;
-    html += `<text x="${W - padR}" y="${H - 5}" fill="#64748B" font-size="10" text-anchor="end">#${ptsRaw[n - 1].seq}</text>`;
-    svg.innerHTML = html;
-    return;
-  }
-
-  // Cumulative P&L mode (true running sum from match #1!)
-  const allCum = [];
-  let running = 0;
-  for (const p of profits) { running += p; allCum.push(running); }
-  const sliceProf = profits.slice(startIdx);
-  const sliceCum = allCum.slice(startIdx);
-  const n = sliceCum.length;
-  const baseBefore = startIdx > 0 ? allCum[startIdx - 1] : 0;
-  const periodDelta = sliceCum[n - 1] - baseBefore;
-  const maxCum = Math.max(...sliceCum);
-  const minCum = Math.min(...sliceCum);
-
-  const deltaCol = periodDelta >= 0 ? 'var(--green)' : 'var(--red)';
-  subEl.textContent = (chartRange === 'all') ? `全部 #1 ~ #${totalN} (${totalN} 局)` : `#${startIdx + 1} ~ #${totalN} (近 ${n} 局)`;
-  statsEl.innerHTML =
-    `<span>区间净赚 <b style="color:${deltaCol}">${fmtSigned(periodDelta)}</b></span>` +
-    `<span>累计峰值 <b style="color:var(--green)">${fmtWan(maxCum, true)}</b></span>` +
-    `<span>累计低谷 <b style="color:${minCum < 0 ? 'var(--red)' : 'var(--fg)'}">${fmtWan(minCum, true)}</b></span>`;
-
-  const allVals = [0, ...sliceCum, ...sliceProf];
-  const minRaw = Math.min(...allVals), maxRaw = Math.max(...allVals);
-  const spanRaw = Math.max(10000, maxRaw - minRaw);
-  const minV = minRaw - spanRaw * 0.08;
-  const maxV = maxRaw + spanRaw * 0.10;
-  const span = Math.max(1, maxV - minV);
-  const yOf = v => padT + (maxV - v) / span * (H - padT - padB);
-  const y0 = yOf(0);
-  const xOf = i => n === 1 ? (padL + W - padR) / 2 : padL + i * (W - padL - padR) / (n - 1);
-  const bw = Math.max(2, Math.min(12, (W - padL - padR) / Math.max(1, n) * 0.45));
-
-  let html = '';
-  [minV, 0, maxV].forEach((gv, idx) => {
-    const gy = yOf(gv);
-    if (idx === 1) {
-      html += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W-padR}" y2="${gy.toFixed(1)}" stroke="#334155" stroke-dasharray="4 4"/>`;
-      html += `<text x="${padL - 6}" y="${(gy + 3.5).toFixed(1)}" fill="#94A3B8" font-size="10" text-anchor="end">0</text>`;
-    } else {
-      html += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W-padR}" y2="${gy.toFixed(1)}" stroke="#1E293B" stroke-dasharray="2 4"/>`;
-      if (Math.abs(gy - y0) >= 13) {
-        html += `<text x="${padL - 6}" y="${(gy + 3.5).toFixed(1)}" fill="#64748B" font-size="10" text-anchor="end">${fmtWan(gv, true)}</text>`;
-      }
-    }
-  });
-
-  sliceProf.forEach((p, i) => {
-    const x = xOf(i), y = yOf(p);
-    const top = Math.min(y, y0), h = Math.max(1.5, Math.abs(y - y0));
-    const col = p >= 0 ? 'rgba(34,197,94,0.42)' : 'rgba(244,63,94,0.50)';
-    html += `<rect x="${(x - bw/2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${col}" rx="1.5"/>`;
-  });
-
-  const pts = sliceCum.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
-  const lineCol = sliceCum[n - 1] >= 0 ? '#D4FF00' : '#F43F5E';
-  html += `<polyline fill="none" stroke="${lineCol}" stroke-width="2.4" stroke-linejoin="round" points="${pts}"/>`;
-  const lastX = xOf(n - 1), lastY = yOf(sliceCum[n - 1]);
-  html += `<circle cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="4" fill="${lineCol}" stroke="#080B10" stroke-width="1.5"/>`;
-
-  // X-axis sequence ticks
-  const midIdx = Math.floor((n - 1) / 2);
-  html += `<text x="${padL}" y="${H - 5}" fill="#64748B" font-size="10" text-anchor="start">#${startIdx + 1}</text>`;
-  if (n > 2) html += `<text x="${xOf(midIdx).toFixed(1)}" y="${H - 5}" fill="#64748B" font-size="10" text-anchor="middle">#${startIdx + 1 + midIdx}</text>`;
-  html += `<text x="${W - padR}" y="${H - 5}" fill="#64748B" font-size="10" text-anchor="end">#${totalN}</text>`;
-  svg.innerHTML = html;
-}
-
-function renderHistoryTable(d, force) {
-  const allRows = d.all_matches || d.recent_matches || [];
-  const st = d.stats || {};
-  const total = st.total || allRows.length;
-  const firstSeq = allRows.length ? allRows[0].seq : 0;
-  const sig = `${total}|${firstSeq}|${histFilter}|${histShowAll}`;
-  if (!force && sig === lastHistSig) return;
-  lastHistSig = sig;
-
-  let filtered = allRows;
-  if (histFilter === 'won') filtered = allRows.filter(r => r.won);
-  else if (histFilter === 'big') filtered = allRows.filter(r => Math.abs(r.profit || 0) >= 30000);
-  else if (histFilter === 'loss') filtered = allRows.filter(r => (r.profit || 0) < 0);
-
-  const labelMap = { all: '全部', won: '获拍', big: '大额≥3万', loss: '亏损' };
-  document.getElementById('histCount').textContent =
-    histFilter === 'all' ? `共 ${total} 局 (已显示全部)` : `${labelMap[histFilter]} ${filtered.length} / 共 ${total} 局`;
-
-  const tbody = document.getElementById('histBody');
-  const foot = document.getElementById('histFoot');
-  if (!filtered.length) {
-    tbody.innerHTML = '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">当前筛选条件下无对局记录</td></tr>';
-    foot.style.display = 'none';
-    return;
-  }
-
-  let refDayKey = null;
-  if (allRows[0] && allRows[0].ts) {
-    const rd = new Date(allRows[0].ts * 1000);
-    refDayKey = `${rd.getMonth()+1}/${rd.getDate()}`;
-  }
-
-  const maxInitial = 250;
-  const displayRows = (!histShowAll && filtered.length > maxInitial) ? filtered.slice(0, maxInitial) : filtered;
-  tbody.innerHTML = displayRows.map(r => {
-    const cls = r.profit > 0 ? (r.won ? 'lime' : 'pos') : (r.profit < 0 ? 'neg' : 'muted');
-    const metaParts = [r.room || '大众场'];
-    if (r.model_v_mean) metaParts.push('估 ' + fmtWan(r.model_v_mean, false));
-    if (r.box_value) metaParts.push('真 ' + fmtWan(r.box_value, false));
-    const balLine = (r.balance_after !== null && r.balance_after !== undefined)
-      ? `<div class="sub-cell">余 ${fmtWan(r.balance_after, false)}</div>` : '';
-    return `<tr>` +
-      `<td class="muted">#${r.seq}</td>` +
-      `<td class="muted">${fmtMatchTime(r.ts, refDayKey)}</td>` +
-      `<td class="cn"><div class="${cls}">${r.outcome}</div><div class="sub-cell">${metaParts.join(' · ')}</div></td>` +
-      `<td style="text-align:right"><div class="${cls}">${fmtSigned(r.profit)}</div>${balLine}</td>` +
-      `</tr>`;
-  }).join('');
-
-  if (!histShowAll && filtered.length > maxInitial) {
-    foot.style.display = 'flex';
-    foot.innerHTML = `<button class="btn-sm" onclick="showAllHistRows()">展开剩余 ${filtered.length - maxInitial} 局 (共 ${filtered.length} 局)</button>`;
-  } else {
-    foot.style.display = 'none';
-  }
-}
-
-async function poll() {
-  try {
-    const res = await fetch('/api/status', { cache: 'no-store' });
-    const d = await res.json();
-    lastData = d;
-    const age = d.heartbeat_age_sec;
-    const pill = document.getElementById('livePill');
-    if (d.running && age !== null && age < 20) {
-      pill.textContent = d.auto_click ? '● 全自动运行中' : '● 辅助监控中';
-      pill.className = 'pill';
-    } else if (d.running) {
-      pill.textContent = '● 心跳延迟 ' + Math.round(age || 0) + 's';
-      pill.className = 'pill warn';
-    } else {
-      pill.textContent = '● 已暂停待机';
-      pill.className = 'pill warn';
-    }
-
-    document.getElementById('hdrSub').textContent =
-      `已运行 ${d.uptime_text || '--'} · 窗口 ${d.window_title || '未锁定'} · 止损 ${fmt(d.bid_cap)}`;
-    document.getElementById('walletVal').textContent = d.balance ? fmt(d.balance) : '--';
-    document.getElementById('roomBadge').textContent =
-      `${d.room || '大众场'}${d.auto_room_switch ? ' · 自动换场开' : ''}`;
-    document.getElementById('phaseBadge').textContent =
-      `${d.phase_cn || '--'} ${d.seconds_left > 0 && d.in_round ? Math.round(d.seconds_left)+'s' : ''}`;
-
-    // Room upgrade progress bar
-    const pw = document.getElementById('progWrap');
-    if (d.auto_room_switch && d.next_upgrade_target && d.balance) {
-      pw.style.display = 'block';
-      const pct = Math.max(0, Math.min(100, d.balance / d.next_upgrade_target * 100));
-      document.getElementById('progLeft').textContent = `距自动升入「${d.next_upgrade_room}」进度`;
-      document.getElementById('progRight').textContent = `${fmt(d.balance)} / ${fmt(d.next_upgrade_target)} (${pct.toFixed(1)}%)`;
-      document.getElementById('progFill').style.width = pct.toFixed(1) + '%';
-    } else {
-      pw.style.display = 'none';
-    }
-
-    // KPIs
-    const st = d.stats || {};
-    const kNet = document.getElementById('kNet');
-    kNet.textContent = fmtSigned(st.net_sum || 0);
-    kNet.style.color = (st.net_sum || 0) >= 0 ? 'var(--green)' : 'var(--red)';
-    document.getElementById('kNetSub').textContent = `盈 ${st.pos_cnt||0} / 亏 ${st.neg_cnt||0} · 共 ${st.total||0} 局`;
-    document.getElementById('kWL').textContent = `${st.won_cnt||0} 赢 / ${st.lost_cnt||0} 让`;
-    document.getElementById('kWLSub').textContent = `正收益占比 ${(st.pos_rate||0).toFixed(0)}%`;
-    document.getElementById('kAvg').textContent = fmtSigned(st.avg_profit || 0);
-    document.getElementById('kAvgSub').textContent = `佳 ${fmtWan(st.best_profit || 0, true)} · 差 ${fmtWan(st.worst_profit || 0, true)}`;
-    document.getElementById('kStage').textContent = d.phase_cn || '--';
-    document.getElementById('kStageSub').textContent = `R${d.round_num||1} · 剩 ${Math.max(0,5-(d.my_bids_used||0))}/5 次 · 投入 ${fmt(d.sunk_cost||0)}`;
-
-    // Decision & Valuation
-    document.getElementById('heroTitle').textContent = d.hero_title || '等待对局状态...';
-    document.getElementById('heroReason').textContent = d.hero_reason || '';
-    const v = d.valuation;
-    const gt = document.getElementById('gaugeTrack');
-    const gm = document.getElementById('gaugeMeta');
-    if (v && v.v_mean) {
-      document.getElementById('valTag').textContent = v.god_clue ? '★ 神级线索生效' : `σ/μ ${(v.uncertainty*100).toFixed(0)}%`;
-      gm.innerHTML = `<span>P10 ${fmt(v.p10)}</span><span style="color:var(--cyan)">E[V] ${fmt(v.v_mean)}</span><span style="color:var(--lime)">B* ${fmt(v.b_star)}</span><span>现价 ${fmt(d.curr_bid||0)}</span>`;
-      const lo = Math.min(v.p10, d.curr_bid || v.p10) * 0.85;
-      const hi = Math.max(v.p90, v.b_star || 0, d.curr_bid || 0) * 1.1;
-      const sp = Math.max(1, hi - lo);
-      const pctOf = x => Math.max(0, Math.min(100, (x - lo) / sp * 100));
-      document.getElementById('gFill').style.left = pctOf(v.p10) + '%';
-      document.getElementById('gFill').style.width = Math.max(2, pctOf(v.p90) - pctOf(v.p10)) + '%';
-      document.getElementById('gMean').style.left = pctOf(v.v_mean) + '%';
-      document.getElementById('gBstar').style.left = pctOf(v.b_star || v.v_mean) + '%';
-      document.getElementById('gCurr').style.display = d.curr_bid > 0 ? 'block' : 'none';
-      document.getElementById('gCurr').style.left = pctOf(d.curr_bid || 0) + '%';
-      gt.style.display = 'block';
-    } else {
-      document.getElementById('valTag').textContent = d.room || '--';
-      gm.innerHTML = '';
-      gt.style.display = 'none';
-    }
-
-    drawEquity(d.profits || [], d.balances || []);
-    renderHistoryTable(d, false);
-
-    // Recent actions
-    const logs = d.recent_events || [];
-    document.getElementById('logList').innerHTML = logs.length
-      ? logs.map(e => `<div class="log-row"><span class="log-ts">${fmtTime(e.ts)}</span>${e.text}</div>`).join('')
-      : '<div class="log-row muted">暂无动作日志</div>';
-
-    document.getElementById('lastSync').textContent = '更新于 ' + fmtTime(Date.now() / 1000);
-  } catch (err) {
-    const pill = document.getElementById('livePill');
-    pill.textContent = '● 连接断开';
-    pill.className = 'pill err';
-  }
-}
-
-poll();
-refreshFrame();
-setInterval(poll, 2000);
-setInterval(refreshFrame, 3000);
-</script>
-</body>
-</html>
-"""
+_MANIFEST_BYTES = json.dumps({
+    "name": "PHAETHON 拍卖大亨战况",
+    "short_name": "PHAETHON",
+    "description": "绝区零 3.4 拍卖大亨实时战况与远程控制台",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#080A0F",
+    "theme_color": "#080A0F",
+    "icons": [
+        {"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+    ],
+}, ensure_ascii=False).encode("utf-8")
 
 
 # ============================================================================
-# 4. Threaded Read-Only LAN HTTP Monitor Server
+# 4. Threaded LAN & Public-Relay HTTP Server (Lazy APIs + Gzip + PIN Auth)
 # ============================================================================
 class LANMonitorServer:
-    """Background daemon HTTP server serving live read-only progress over LAN."""
+    """Background daemon HTTP server serving lazy-loaded telemetry & optional PIN-protected control."""
 
     def __init__(
         self,
         status_provider: Callable[[], Dict[str, Any]],
         frame_path: str,
         preferred_port: int = 8765,
+        summary_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        live_detail_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        history_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        control_state_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        ui_events_provider: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+        control_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        catalog_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        red_collection_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        calc_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        history_log_path: Optional[str] = None,
+        results_provider: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+        live_frame_provider: Optional[Callable[[], Optional[Image.Image]]] = None,
     ):
         self.status_provider = status_provider
+        self.summary_provider = summary_provider
+        self.live_detail_provider = live_detail_provider
+        self.history_provider = history_provider
+        self.control_state_provider = control_state_provider
+        self.ui_events_provider = ui_events_provider
         self.frame_path = frame_path
         self.preferred_port = preferred_port
+        self.control_handler = control_handler
+        self.catalog_provider = catalog_provider
+        self.red_collection_provider = red_collection_provider
+        self.calc_handler = calc_handler
+        self.history_log_path = history_log_path or os.path.join(_ROOT_DIR, "data", "match_history.jsonl")
+        self.results_provider = results_provider
+        self.live_frame_provider = live_frame_provider
         self.port: int = preferred_port
         self.ip_candidates: List[str] = detect_lan_ipv4_candidates()
         self.selected_ip: str = self.ip_candidates[0]
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._catalog_cache: Optional[Tuple[bytes, bytes]] = None
+        self._history_cache: Tuple[str, bytes, bytes] = ("", b"", b"")
+        self._icon_cache: Optional[bytes] = None
+        self._frame_cache: Dict[Tuple[bool, bool], Tuple[float, bytes]] = {}
+        self._auth = _load_or_init_auth_secret()
+        self._login_fails: Dict[str, List[float]] = {}
+        self._login_lock = threading.Lock()
+
+    @property
+    def admin_pin(self) -> str:
+        return self._auth["pin"]
 
     @property
     def url(self) -> str:
@@ -1075,18 +736,66 @@ class LANMonitorServer:
             self.selected_ip = self.ip_candidates[0]
         return self.ip_candidates
 
-    def _encode_latest_frame_jpeg(self) -> Optional[bytes]:
-        if not os.path.exists(self.frame_path):
+    def _encode_latest_frame_jpeg(
+        self,
+        hd: bool = False,
+        force_live: bool = False,
+        mask_uid: bool = False,
+    ) -> Optional[bytes]:
+        now = time.time()
+        ckey = (hd, mask_uid)
+        if not force_live and ckey in self._frame_cache:
+            cts, cbytes = self._frame_cache[ckey]
+            if now - cts < 0.65:
+                return cbytes
+
+        max_w = 1440 if hd else 920
+        quality = 82 if hd else 68
+        img_rgb: Optional[Image.Image] = None
+
+        use_live = force_live
+        if not use_live:
+            if not os.path.exists(self.frame_path):
+                use_live = True
+            else:
+                try:
+                    if now - os.path.getmtime(self.frame_path) > 4.0:
+                        use_live = True
+                except OSError:
+                    use_live = True
+
+        if use_live and self.live_frame_provider is not None:
+            try:
+                live_im = self.live_frame_provider()
+                if live_im is not None:
+                    img_rgb = live_im.convert("RGB")
+            except Exception:
+                img_rgb = None
+
+        if img_rgb is None and os.path.exists(self.frame_path):
+            try:
+                with Image.open(self.frame_path) as im:
+                    img_rgb = im.convert("RGB")
+            except Exception:
+                return None
+
+        if img_rgb is None:
             return None
+
         try:
-            with Image.open(self.frame_path) as im:
-                rgb = im.convert("RGB")
-                if rgb.width > 960:
-                    h = int(round(rgb.height * 960.0 / rgb.width))
-                    rgb = rgb.resize((960, h), Image.BILINEAR)
-                buf = io.BytesIO()
-                rgb.save(buf, format="JPEG", quality=72, optimize=True)
-                return buf.getvalue()
+            if img_rgb.width > max_w:
+                h = int(round(img_rgb.height * max_w / float(img_rgb.width)))
+                img_rgb = img_rgb.resize((max_w, h), Image.BILINEAR)
+            if mask_uid:
+                # Hide bottom-right UID strip for unauthenticated public viewers
+                w, h = img_rgb.size
+                draw = ImageDraw.Draw(img_rgb)
+                draw.rectangle([int(w * 0.87), int(h * 0.955), w, h], fill=(8, 10, 15))
+            buf = io.BytesIO()
+            img_rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+            data = buf.getvalue()
+            self._frame_cache[ckey] = (now, data)
+            return data
         except Exception:
             return None
 
@@ -1097,42 +806,501 @@ class LANMonitorServer:
         monitor = self
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, format: str, *args: Any) -> None:
-                return  # Keep console clean
+            protocol_version = "HTTP/1.1"
 
-            def _send(self, code: int, ctype: str, body: bytes) -> None:
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-                self.end_headers()
-                self.wfile.write(body)
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _accepts_gzip(self) -> bool:
+                return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+            def _client_key(self) -> str:
+                cf = (self.headers.get("CF-Connecting-IP") or "").strip()
+                if cf:
+                    return cf
+                xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+                if xff:
+                    return xff
+                return self.client_address[0] if self.client_address else "unknown"
+
+            def _is_local_lan(self) -> bool:
+                # Proxied traffic (k50 relay / Cloudflare Tunnel) is treated as public/external
+                if self.headers.get("X-Phaethon-Proxy") or self.headers.get("CF-Connecting-IP"):
+                    return False
+                xff = (self.headers.get("X-Forwarded-For") or "").strip()
+                if xff:
+                    first_ip = xff.split(",")[0].strip()
+                    if not _is_lan_client(first_ip):
+                        return False
+                peer = self.client_address[0] if self.client_address else ""
+                return _is_lan_client(peer)
+
+            def _is_unlocked(self) -> bool:
+                tok = _parse_cookie(self.headers.get("Cookie") or "", "phaethon_sess")
+                if tok and _verify_session(monitor._auth["secret"], tok):
+                    return True
+                auth_h = (self.headers.get("Authorization") or "").strip()
+                if auth_h.startswith("Bearer "):
+                    pin_try = auth_h[7:].strip()
+                    if pin_try and hmac.compare_digest(pin_try, monitor._auth["pin"]):
+                        return True
+                return False
+
+            def _can_control(self) -> bool:
+                if monitor.control_handler is None:
+                    return False
+                return self._is_local_lan() or self._is_unlocked()
+
+            def _access_meta(self) -> Dict[str, Any]:
+                is_local = self._is_local_lan()
+                unlocked = self._is_unlocked()
+                can_ctrl = (monitor.control_handler is not None) and (is_local or unlocked)
+                return {
+                    "is_local": is_local,
+                    "unlocked": unlocked,
+                    "auth_required": (not is_local) and (not unlocked),
+                    "can_control": can_ctrl,
+                    "source": "live",
+                }
+
+            def _send(
+                self,
+                code: int,
+                ctype: str,
+                body: bytes,
+                cache: str = "no-store, no-cache, must-revalidate",
+                extra_headers: Optional[Dict[str, str]] = None,
+                pre_gz: Optional[bytes] = None,
+                allow_gzip: bool = True,
+            ) -> None:
+                try:
+                    use_gz = False
+                    out = body
+                    if allow_gzip and self._accepts_gzip():
+                        if pre_gz is not None:
+                            out = pre_gz
+                            use_gz = True
+                        elif len(body) >= 1024 and (
+                            ctype.startswith("application/json")
+                            or ctype.startswith("text/")
+                            or ctype.startswith("application/manifest")
+                        ):
+                            out = gzip.compress(body, compresslevel=5)
+                            use_gz = True
+                    self.send_response(code)
+                    if code != 304:
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(len(out)))
+                    self.send_header("Cache-Control", cache)
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    if use_gz and code != 304:
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Vary", "Accept-Encoding")
+                    if extra_headers:
+                        for hk, hv in extra_headers.items():
+                            self.send_header(hk, hv)
+                    self.end_headers()
+                    if code != 304:
+                        self.wfile.write(out)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    pass
+
+            def _send_json(
+                self,
+                code: int,
+                obj: Any,
+                cache: str = "no-store, no-cache, must-revalidate",
+                extra_headers: Optional[Dict[str, str]] = None,
+            ) -> None:
+                data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                self._send(code, "application/json; charset=utf-8", data, cache=cache, extra_headers=extra_headers)
+
+            def _read_json_body(self) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+                try:
+                    clen = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    return None, "invalid Content-Length"
+                if clen <= 0 or clen > 262144:
+                    return None, "body empty or too large"
+                raw = self.rfile.read(clen)
+                try:
+                    obj = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    return None, "invalid JSON"
+                if not isinstance(obj, dict):
+                    return None, "JSON root must be an object"
+                return obj, None
+
+            def _check_csrf(self) -> bool:
+                if self.headers.get("X-Phaethon-Control") != "1":
+                    self._send_json(403, {"ok": False, "error": "缺少安全请求头 X-Phaethon-Control"})
+                    return False
+                return True
 
             def do_GET(self) -> None:
-                path = self.path.split("?", 1)[0]
+                parsed = urlparse(self.path)
+                path = parsed.path
+                qs = parse_qs(parsed.query)
+
                 if path in ("/", "/index.html"):
-                    self._send(200, "text/html; charset=utf-8", MOBILE_DASHBOARD_HTML.encode("utf-8"))
-                elif path == "/api/status":
+                    raw, gz = _load_mobile_console_bytes()
+                    etag = f"\"html-{hashlib.md5(raw).hexdigest()[:12]}\""
+                    if self.headers.get("If-None-Match") == etag:
+                        self._send(304, "text/html; charset=utf-8", b"", cache="no-cache", extra_headers={"ETag": etag}, allow_gzip=False)
+                        return
+                    self._send(200, "text/html; charset=utf-8", raw, cache="no-cache", extra_headers={"ETag": etag}, pre_gz=gz)
+                    return
+
+                if path == "/manifest.webmanifest":
+                    self._send(200, "application/manifest+json; charset=utf-8", _MANIFEST_BYTES, cache="public, max-age=3600")
+                    return
+
+                if path in ("/icon.png", "/apple-touch-icon.png"):
+                    if monitor._icon_cache is None and os.path.exists(_APP_ICON_PATH):
+                        try:
+                            with open(_APP_ICON_PATH, "rb") as f:
+                                monitor._icon_cache = f.read()
+                        except OSError:
+                            monitor._icon_cache = b""
+                    if monitor._icon_cache:
+                        self._send(200, "image/png", monitor._icon_cache, cache="public, max-age=86400", allow_gzip=False)
+                    else:
+                        self._send(404, "text/plain; charset=utf-8", b"no icon")
+                    return
+
+                if path == "/api/summary":
+                    try:
+                        if monitor.summary_provider is not None:
+                            payload = monitor.summary_provider()
+                        else:
+                            full = monitor.status_provider()
+                            payload = {k: full.get(k) for k in (
+                                "running", "auto_click", "auto_room_switch", "room", "bid_cap",
+                                "window_title", "uptime_text", "heartbeat_age_sec", "balance",
+                                "next_upgrade_room", "next_upgrade_target", "phase", "phase_cn",
+                                "in_round", "round_num", "seconds_left", "my_bids_used", "sunk_cost",
+                                "curr_bid", "hero_title", "hero_reason", "stats",
+                            )}
+                            profs = full.get("profits") or []
+                            payload["spark20"] = profs[-20:]
+                            payload["latest3"] = (full.get("all_matches") or [])[:3]
+                            payload["results_ver"] = f"{len(profs)}:{sum(profs)}"
+                        acc = self._access_meta()
+                        payload["access"] = acc
+                        payload["controls_enabled"] = acc["can_control"]
+                        if not acc["can_control"]:
+                            # Mask exact desktop window string slightly for external public viewers
+                            payload["window_title"] = "云·绝区零" if payload.get("window_title") not in (None, "", "未锁定") else "未锁定"
+                        self._send_json(200, payload)
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                    return
+
+                if path == "/api/live_detail":
+                    try:
+                        if monitor.live_detail_provider is not None:
+                            payload = monitor.live_detail_provider()
+                        else:
+                            full = monitor.status_provider()
+                            payload = {
+                                "valuation": full.get("valuation"),
+                                "bid_decision": full.get("bid_decision"),
+                                "clues": full.get("clues"),
+                                "board": full.get("board"),
+                                "live": full.get("live"),
+                                "calibration_regions": full.get("calibration_regions"),
+                            }
+                        self._send_json(200, payload)
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                    return
+
+                if path == "/api/history":
+                    try:
+                        if monitor.history_provider is not None:
+                            hobj = monitor.history_provider()
+                        else:
+                            full = monitor.status_provider()
+                            profs = full.get("profits") or []
+                            hobj = {
+                                "results_ver": f"{len(profs)}:{sum(profs)}",
+                                "stats": full.get("stats") or {},
+                                "profits": profs,
+                                "balances": full.get("balances") or [],
+                                "all_matches": full.get("all_matches") or [],
+                            }
+                        ver = str(hobj.get("results_ver") or "")
+                        etag = f"\"hist-{ver}\""
+                        req_ver = (qs.get("ver", [""])[0] or "").strip()
+                        if ver and (self.headers.get("If-None-Match") == etag or req_ver == ver):
+                            self._send(304, "application/json; charset=utf-8", b"", cache="no-cache", extra_headers={"ETag": etag}, allow_gzip=False)
+                            return
+                        if ver and monitor._history_cache[0] == ver and monitor._history_cache[1]:
+                            raw, gz = monitor._history_cache[1], monitor._history_cache[2]
+                        else:
+                            raw = json.dumps(hobj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                            gz = gzip.compress(raw, compresslevel=5)
+                            if ver:
+                                monitor._history_cache = (ver, raw, gz)
+                        self._send(200, "application/json; charset=utf-8", raw, cache="no-cache", extra_headers={"ETag": etag}, pre_gz=gz)
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                    return
+
+                if path == "/api/control_state":
+                    if not self._can_control():
+                        self._send_json(401, {"ok": False, "locked": True, "error": "公网访问为只读模式，请输入管理员 PIN 解锁远程操控"})
+                        return
+                    try:
+                        if monitor.control_state_provider is not None:
+                            payload = monitor.control_state_provider()
+                        else:
+                            full = monitor.status_provider()
+                            payload = {
+                                "running": full.get("running"),
+                                "config": full.get("config"),
+                                "options": full.get("options"),
+                                "windows": full.get("windows"),
+                                "system": full.get("system"),
+                            }
+                        payload["ok"] = True
+                        payload["locked"] = False
+                        self._send_json(200, payload)
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                    return
+
+                if path == "/api/status":
                     try:
                         payload = monitor.status_provider()
-                        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                        self._send(200, "application/json; charset=utf-8", data)
+                        if isinstance(payload, dict):
+                            acc = self._access_meta()
+                            payload["access"] = acc
+                            payload["controls_enabled"] = acc["can_control"]
+                            if not acc["can_control"]:
+                                payload = dict(payload)
+                                payload.pop("windows", None)
+                                payload.pop("system", None)
+                        self._send_json(200, payload)
                     except Exception as exc:
-                        data = json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8")
-                        self._send(500, "application/json; charset=utf-8", data)
-                elif path == "/api/frame.jpg":
-                    jpg = monitor._encode_latest_frame_jpeg()
+                        self._send_json(500, {"error": str(exc)})
+                    return
+
+                if path.startswith("/api/settlement_shot/") and path.endswith(".jpg"):
+                    fname = os.path.basename(path)
+                    if re.fullmatch(r"match_\d+\.jpg", fname):
+                        shots_dir = os.path.join(os.path.dirname(os.path.abspath(monitor.history_log_path)), "settlement_shots")
+                        fpath = os.path.join(shots_dir, fname)
+                        if os.path.isfile(fpath):
+                            try:
+                                with open(fpath, "rb") as sf:
+                                    self._send(200, "image/jpeg", sf.read(), cache="public, max-age=604800, immutable", allow_gzip=False)
+                                return
+                            except OSError:
+                                pass
+                    self._send(404, "text/plain; charset=utf-8", b"no settlement shot")
+                    return
+
+                if path == "/api/frame.jpg":
+                    hd = (qs.get("q", ["sd"])[0] == "hd")
+                    live = (qs.get("live", ["0"])[0] == "1") and self._can_control()
+                    mask_uid = not self._can_control()
+                    jpg = monitor._encode_latest_frame_jpeg(hd=hd, force_live=live, mask_uid=mask_uid)
                     if jpg:
-                        self._send(200, "image/jpeg", jpg)
+                        self._send(200, "image/jpeg", jpg, allow_gzip=False)
                     else:
                         self._send(404, "text/plain; charset=utf-8", b"no frame yet")
-                else:
-                    self._send(404, "text/plain; charset=utf-8", b"not found")
+                    return
+
+                if path == "/api/events":
+                    if not self._can_control():
+                        self._send_json(401, {"ok": False, "locked": True, "error": "诊断日志含窗口与坐标信息，公网需输入 PIN 解锁"})
+                        return
+                    try:
+                        lim = int(qs.get("limit", ["120"])[0])
+                    except ValueError:
+                        lim = 120
+                    events = _read_jsonl_tail(monitor.history_log_path, limit=lim)
+                    ui_evs = monitor.ui_events_provider() if monitor.ui_events_provider else []
+                    self._send_json(200, {"ok": True, "count": len(events), "events": events, "ui_events": ui_evs})
+                    return
+
+                if path == "/api/red_collection":
+                    if monitor.red_collection_provider is None:
+                        self._send_json(404, {"ok": False, "error": "red collection unavailable"})
+                        return
+                    try:
+                        self._send_json(200, monitor.red_collection_provider())
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
+                if path.startswith("/api/red_ref/") and path.endswith(".png"):
+                    fname = os.path.basename(path)
+                    if re.fullmatch(r"r\d{2}_c\d_(?:owned|missing)\.png", fname):
+                        ref_dir = os.path.join(os.path.dirname(os.path.abspath(monitor.history_log_path)), "collection_red_refs")
+                        fpath = os.path.join(ref_dir, fname)
+                        if os.path.isfile(fpath):
+                            try:
+                                with open(fpath, "rb") as rf:
+                                    self._send(200, "image/png", rf.read(), cache="public, max-age=86400", allow_gzip=False)
+                                return
+                            except OSError:
+                                pass
+                    self._send(404, "text/plain; charset=utf-8", b"red ref not found")
+                    return
+
+                if path == "/api/catalog":
+                    if monitor.catalog_provider is None:
+                        self._send_json(404, {"ok": False, "error": "catalog unavailable"})
+                        return
+                    try:
+                        if monitor._catalog_cache is None:
+                            raw = json.dumps(monitor.catalog_provider(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                            monitor._catalog_cache = (raw, gzip.compress(raw, compresslevel=6))
+                        raw, gz = monitor._catalog_cache
+                        etag = "\"cat-341-v1\""
+                        if self.headers.get("If-None-Match") == etag:
+                            self._send(304, "application/json; charset=utf-8", b"", cache="public, max-age=86400", extra_headers={"ETag": etag}, allow_gzip=False)
+                            return
+                        self._send(200, "application/json; charset=utf-8", raw, cache="public, max-age=86400", extra_headers={"ETag": etag}, pre_gz=gz)
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
+                if path.startswith("/api/icon/") and path.endswith(".png"):
+                    fname = os.path.basename(path)
+                    if re.fullmatch(r"item_\d{3}\.png", fname):
+                        full = os.path.join(_ICONS_DIR, fname)
+                        if os.path.exists(full):
+                            try:
+                                with open(full, "rb") as f:
+                                    self._send(200, "image/png", f.read(), cache="public, max-age=604800", allow_gzip=False)
+                                return
+                            except OSError:
+                                pass
+                    self._send(404, "text/plain; charset=utf-8", b"icon not found")
+                    return
+
+                if path == "/api/export.csv":
+                    try:
+                        if monitor.results_provider is not None:
+                            rows = monitor.results_provider()
+                        else:
+                            st = monitor.status_provider()
+                            rows = list(reversed(st.get("all_matches") or []))
+                        csv_bytes = _format_matches_csv(rows)
+                        ts_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+                        self._send(
+                            200,
+                            "text/csv; charset=utf-8",
+                            csv_bytes,
+                            extra_headers={
+                                "Content-Disposition": f"attachment; filename=\"phaethon_matches_{ts_tag}.csv\""
+                            },
+                        )
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
+                self._send(404, "text/plain; charset=utf-8", b"not found")
+
+            def do_POST(self) -> None:
+                parsed = urlparse(self.path)
+                path = parsed.path
+                if not self._check_csrf():
+                    return
+
+                if path == "/api/auth/logout":
+                    is_https = (self.headers.get("X-Forwarded-Proto") == "https")
+                    sec_attr = "; Secure" if is_https else ""
+                    self._send_json(
+                        200,
+                        {"ok": True, "message": "已退出管理员操控模式"},
+                        extra_headers={"Set-Cookie": f"phaethon_sess=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{sec_attr}"},
+                    )
+                    return
+
+                body, err = self._read_json_body()
+                if err is not None or body is None:
+                    self._send_json(400, {"ok": False, "error": err or "bad request"})
+                    return
+
+                if path == "/api/auth/login":
+                    ck = self._client_key()
+                    now = time.time()
+                    with monitor._login_lock:
+                        hist = [t for t in monitor._login_fails.get(ck, []) if now - t < 300.0]
+                        if len(hist) >= 8:
+                            monitor._login_fails[ck] = hist
+                            self._send_json(429, {"ok": False, "error": "尝试次数过多，请 5 分钟后再试"})
+                            return
+                    pin_try = str(body.get("pin") or "").strip()
+                    if pin_try and hmac.compare_digest(pin_try, monitor._auth["pin"]):
+                        with monitor._login_lock:
+                            monitor._login_fails.pop(ck, None)
+                        tok = _sign_session(monitor._auth["secret"])
+                        is_https = (self.headers.get("X-Forwarded-Proto") == "https")
+                        sec_attr = "; Secure" if is_https else ""
+                        cookie = f"phaethon_sess={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec_attr}"
+                        self._send_json(200, {"ok": True, "message": "管理员操控已解锁（7 天有效）"}, extra_headers={"Set-Cookie": cookie})
+                    else:
+                        with monitor._login_lock:
+                            hist = [t for t in monitor._login_fails.get(ck, []) if now - t < 300.0]
+                            hist.append(now)
+                            monitor._login_fails[ck] = hist
+                        self._send_json(401, {"ok": False, "error": "PIN 不正确"})
+                    return
+
+                if path == "/api/control":
+                    if monitor.control_handler is None:
+                        self._send_json(403, {"ok": False, "error": "当前服务端未启用远程操控"})
+                        return
+                    if not self._can_control():
+                        self._send_json(401, {"ok": False, "locked": True, "error": "公网访问为只读模式，请先输入 PIN 解锁操控"})
+                        return
+                    try:
+                        res = monitor.control_handler(body)
+                        code = 200 if res.get("ok", True) else 400
+                        self._send_json(code, res)
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
+                if path == "/api/calc":
+                    if monitor.calc_handler is None:
+                        self._send_json(404, {"ok": False, "error": "推演计算接口未启用"})
+                        return
+                    try:
+                        res = monitor.calc_handler(body)
+                        code = 200 if res.get("ok", True) else 400
+                        self._send_json(code, res)
+                    except Exception as exc:
+                        self._send_json(500, {"ok": False, "error": str(exc)})
+                    return
+
+                self._send_json(404, {"ok": False, "error": "unknown endpoint"})
+
+        class _QuietThreadingHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+            def process_request_thread(self, request: Any, client_address: Any) -> None:
+                try:
+                    request.settimeout(15.0)
+                except OSError:
+                    pass
+                super().process_request_thread(request, client_address)
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                exc = sys.exc_info()[1]
+                if isinstance(exc, (ConnectionResetError, BrokenPipeError, TimeoutError, socket.timeout)):
+                    return
+                super().handle_error(request, client_address)
 
         for p in range(self.preferred_port, self.preferred_port + 15):
             try:
-                httpd = ThreadingHTTPServer(("0.0.0.0", p), Handler)
-                httpd.daemon_threads = True
+                httpd = _QuietThreadingHTTPServer(("0.0.0.0", p), Handler)
                 self.port = p
                 self._httpd = httpd
                 self._thread = threading.Thread(target=httpd.serve_forever, daemon=True)

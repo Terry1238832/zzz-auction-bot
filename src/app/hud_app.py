@@ -18,6 +18,7 @@ import ctypes
 import datetime
 import json
 import os
+import sys
 import threading
 import time
 import tkinter as tk
@@ -37,7 +38,11 @@ from ..automation import (
     GamePhase,
     ROOM_DEFAULT_BID_CAPS,
     enable_dpi_awareness,
+    get_permission_status,
     is_admin,
+    open_privacy_settings,
+    request_accessibility_permission,
+    request_screen_capture_permission,
 )
 from ..model import (
     AuctionContext,
@@ -79,8 +84,9 @@ PAL = {
     "fg_dim": "#64748B",
 }
 
-FONT_UI = "Microsoft YaHei UI"
-FONT_MONO = "Consolas"
+IS_MACOS = sys.platform == "darwin"
+FONT_UI = "PingFang SC" if IS_MACOS else "Microsoft YaHei UI"
+FONT_MONO = "Menlo" if IS_MACOS else "Consolas"
 
 PHASE_LABELS = {
     GamePhase.UNKNOWN: "等待识别画面",
@@ -90,8 +96,11 @@ PHASE_LABELS = {
     GamePhase.PERSONAL_CLUE: "线索购买",
     GamePhase.PUBLIC_CLUE: "公共线索",
     GamePhase.RARE_CLUE_AUCTION: "线索拍卖",
+    GamePhase.BLITZ_WAIT: "抢拍等待",
     GamePhase.FINAL_AUCTION: "最终拍卖",
     GamePhase.BID_ALERT_MODAL: "出价过低弹窗",
+    GamePhase.REWARD_MODAL: "奖励弹窗",
+    GamePhase.TASK_MODAL: "拍卖任务 · 每周奖励",
     GamePhase.SETTLEMENT: "本局结算",
     GamePhase.WAREHOUSE_MODAL: "仓库转化",
 }
@@ -109,8 +118,15 @@ ACTION_LABELS = {
 }
 
 
-def _apply_win11_dark_titlebar(win: tk.Tk) -> None:
-    """Enable native Windows 10/11 immersive dark titlebar via DWM API."""
+def _apply_win11_dark_titlebar(win: tk.Misc) -> None:
+    """Enable native dark titlebar on Windows 10/11 (DWM) and macOS (Dark Aqua)."""
+    if IS_MACOS:
+        try:
+            from ..automation.mac_driver import apply_macos_dark_titlebar
+            apply_macos_dark_titlebar(win)
+        except Exception:
+            pass
+        return
     try:
         win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
@@ -282,8 +298,10 @@ class PhaseStepperCanvas(tk.Canvas):
     def set_state(self, phase: GamePhase, round_num: int, secs: float) -> None:
         if phase == GamePhase.WAREHOUSE_MODAL:
             self._phase = GamePhase.SETTLEMENT
-        elif phase == GamePhase.BID_ALERT_MODAL:
+        elif phase in (GamePhase.BID_ALERT_MODAL, GamePhase.BLITZ_WAIT):
             self._phase = GamePhase.FINAL_AUCTION
+        elif phase in (GamePhase.REWARD_MODAL, GamePhase.TASK_MODAL):
+            self._phase = GamePhase.LOBBY
         else:
             self._phase = phase
         self._round = round_num
@@ -498,7 +516,10 @@ class AuctionHUDApp:
         enable_dpi_awareness()
         self.catalog = CatalogDB()
         self.calibration = CalibrationConfig.load()
-        self.bot_cfg = BotConfig()
+        self.bot_cfg = BotConfig.load_user_config()
+        if auto_start:
+            self.bot_cfg.auto_click_enabled = True
+            self.bot_cfg.auto_requeue = True
         self.controller = AuctionBotController(
             self.catalog, self.calibration, self.bot_cfg, on_update=self._on_bot_snapshot
         )
@@ -507,11 +528,26 @@ class AuctionHUDApp:
 
         self.root = tk.Tk()
         self.root.title("PHAETHON // 绝区零 3.4 拍卖大亨智能终端 v2.0")
-        self.root.geometry("1260x900+20+12")
-        self.root.minsize(1080, 780)
+        if IS_MACOS:
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            win_w = min(1260, max(1060, sw - 48))
+            win_h = min(840, max(720, sh - 96))
+            pos_x = max(12, (sw - win_w) // 2)
+            pos_y = max(36, (sh - win_h) // 2 - 12)
+            self.root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+            self.root.minsize(min(1040, win_w), min(680, win_h))
+        else:
+            self.root.geometry("1260x900+20+12")
+            self.root.minsize(1080, 780)
         self.root.configure(bg=PAL["bg"])
         self.root.attributes("-topmost", False)
         _apply_win11_dark_titlebar(self.root)
+        if IS_MACOS and hasattr(self.controller.driver, "set_lower_self_callback"):
+            self.controller.driver.set_lower_self_callback(lambda: self.root.after(0, self.root.lower))
+        self._lbl_ax_perm: Optional[tk.Label] = None
+        self._lbl_sc_perm: Optional[tk.Label] = None
+        self._warned_ratio_key: Optional[Tuple[int, int]] = None
 
         self._auto_start = auto_start
         self._exit_code = 0
@@ -519,14 +555,30 @@ class AuctionHUDApp:
         self._latest_snap: Optional[BotSnapshot] = None
         self._recent_events: List[Dict[str, Any]] = []
         self._lan_lock = threading.Lock()
+        self._lan_click_lock = threading.Lock()
+        self._lan_windows_cache: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
+        self._results_cache: Tuple[float, int, Dict[str, Any]] = (0.0, -1, {})
+        self._item_by_id = {it.id: it for it in self.catalog.items}
         self._qr_mini_photo: Optional[ImageTk.PhotoImage] = None
         self._qr_modal_photo: Optional[ImageTk.PhotoImage] = None
 
         frame_path = os.path.join(os.path.dirname(self.controller.log_path), "live_debug", "latest_frame.png")
         self.lan_monitor = LANMonitorServer(
             status_provider=self._build_lan_status,
+            summary_provider=self._build_lan_summary,
+            live_detail_provider=self._build_lan_live_detail,
+            history_provider=self._build_lan_history,
+            control_state_provider=self._build_lan_control_state,
+            ui_events_provider=self._get_lan_ui_events,
             frame_path=frame_path,
             preferred_port=8765,
+            control_handler=self._handle_lan_control,
+            catalog_provider=self._build_lan_catalog,
+            red_collection_provider=self._build_lan_red_collection,
+            calc_handler=self._handle_lan_calc,
+            history_log_path=self.controller.log_path,
+            results_provider=self.controller.load_match_results,
+            live_frame_provider=self._capture_live_frame_for_lan,
         )
         self._lan_ok = self.lan_monitor.start()
 
@@ -540,6 +592,16 @@ class AuctionHUDApp:
         self._build_shell()
         self._refresh_match_history_views()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        if IS_MACOS:
+            try:
+                self.root.createcommand("::tk::mac::Quit", self._on_close)
+            except Exception:
+                pass
+            self.root.after(150, lambda: _apply_win11_dark_titlebar(self.root))
+            self.root.after(3000, self._poll_macos_permissions)
+        self.root.bind("<F8>", lambda _e: self._toggle_auto_click_hotkey())
+        self.root.bind("<F9>", lambda _e: self._toggle_auto_click_hotkey())
+        self.root.bind("<F10>", lambda _e: self._emergency_stop_hotkey())
         self.root.after(2000, self._poll_hot_reload)
         if self._auto_start:
             self.root.after(1200, self._auto_start_if_idle)
@@ -547,6 +609,13 @@ class AuctionHUDApp:
     def _setup_styles(self) -> None:
         style = ttk.Style()
         style.theme_use("clam")
+        if IS_MACOS:
+            self.root.option_add("*TCombobox*Listbox.background", PAL["surface"])
+            self.root.option_add("*TCombobox*Listbox.foreground", PAL["fg"])
+            self.root.option_add("*TCombobox*Listbox.selectBackground", PAL["elevated"])
+            self.root.option_add("*TCombobox*Listbox.selectForeground", PAL["lime"])
+            self.root.option_add("*TCombobox*Listbox.font", (FONT_UI, 10))
+            self.root.option_add("*TCombobox*font", (FONT_UI, 10))
         style.configure(
             "Dark.TCombobox",
             fieldbackground=PAL["bg"],
@@ -557,6 +626,7 @@ class AuctionHUDApp:
             lightcolor=PAL["border"],
             darkcolor=PAL["border"],
             padding=4,
+            font=(FONT_UI, 10 if IS_MACOS else 9),
         )
         style.map(
             "Dark.TCombobox",
@@ -653,15 +723,41 @@ class AuctionHUDApp:
             padx=12, pady=5,
         ).pack(side="right", pady=4, padx=(8, 0))
 
-        adm_ok = is_admin()
-        tk.Label(
-            right,
-            text="✓ 管理员" if adm_ok else "⚠ 非管理员",
-            bg=PAL["green_bg"] if adm_ok else PAL["amber_bg"],
-            fg=PAL["green"] if adm_ok else PAL["amber"],
-            font=(FONT_UI, 8, "bold"),
-            padx=10, pady=5,
-        ).pack(side="right", pady=4)
+        if IS_MACOS:
+            perms = get_permission_status()
+            ax_ok = perms["accessibility"]
+            sc_ok = perms["screen_capture"]
+            self._lbl_ax_perm = tk.Label(
+                right,
+                text="✓ 辅助功能" if ax_ok else "⚠ 辅助功能",
+                bg=PAL["green_bg"] if ax_ok else PAL["amber_bg"],
+                fg=PAL["green"] if ax_ok else PAL["amber"],
+                font=(FONT_UI, 9, "bold"),
+                padx=9, pady=5, cursor="hand2",
+            )
+            self._lbl_ax_perm.pack(side="right", pady=4, padx=(6, 0))
+            self._lbl_ax_perm.bind("<Button-1>", lambda _e: self._prompt_macos_perm("accessibility"))
+
+            self._lbl_sc_perm = tk.Label(
+                right,
+                text="✓ 屏幕录制" if sc_ok else "⚠ 屏幕录制",
+                bg=PAL["green_bg"] if sc_ok else PAL["amber_bg"],
+                fg=PAL["green"] if sc_ok else PAL["amber"],
+                font=(FONT_UI, 9, "bold"),
+                padx=9, pady=5, cursor="hand2",
+            )
+            self._lbl_sc_perm.pack(side="right", pady=4)
+            self._lbl_sc_perm.bind("<Button-1>", lambda _e: self._prompt_macos_perm("screen_capture"))
+        else:
+            adm_ok = is_admin()
+            tk.Label(
+                right,
+                text="✓ 管理员" if adm_ok else "⚠ 非管理员",
+                bg=PAL["green_bg"] if adm_ok else PAL["amber_bg"],
+                fg=PAL["green"] if adm_ok else PAL["amber"],
+                font=(FONT_UI, 8, "bold"),
+                padx=10, pady=5,
+            ).pack(side="right", pady=4)
 
         PillButton(
             right, "📱 手机扫码", command=self._open_qr_modal,
@@ -752,7 +848,8 @@ class AuctionHUDApp:
             bg=PAL["cyan_bg"], fg=PAL["cyan"], font=(FONT_UI, 9, "bold"), padx=8, pady=2,
         )
         self.lbl_hero_badge.pack(side="left")
-        self.var_hero_right = tk.StringVar(value="F8/F9 暂停托管 · F10 急停")
+        hotkey_hint = "Fn+F8/F9 暂停托管 · Fn+F10 急停" if IS_MACOS else "F8/F9 暂停托管 · F10 急停"
+        self.var_hero_right = tk.StringVar(value=hotkey_hint)
         tk.Label(top_h, textvariable=self.var_hero_right, bg=PAL["surface_alt"], fg=PAL["fg_dim"], font=(FONT_UI, 8)).pack(side="right")
 
         self.var_action_title = tk.StringVar(value="点击右侧「启动全自动托管」即可开始")
@@ -1105,6 +1202,18 @@ class AuctionHUDApp:
         elif auto_pick != "自动检测 (云·绝区零 / 绝区零)" and self.var_target_win.get() == "自动检测 (云·绝区零 / 绝区零)":
             self.var_target_win.set(auto_pick)
         self._sync_cfg()
+        if IS_MACOS:
+            for w in wins:
+                if w.is_cloud:
+                    ratio = w.width / float(max(1, w.height))
+                    key = (w.width, w.height)
+                    if abs(ratio - 16.0 / 9.0) > 0.08 and self._warned_ratio_key != key:
+                        self._warned_ratio_key = key
+                        self._append_log(
+                            f"提示：检测到云·绝区零视口 {w.width}×{w.height}（比例 {ratio:.2f}:1，默认预设为 16:9）。进入拍卖画面后如识别偏移，可点「🎯 UI校准」。",
+                            "info",
+                        )
+                    break
 
     def _on_room_changed(self) -> None:
         rm = self.var_room.get()
@@ -1129,20 +1238,81 @@ class AuctionHUDApp:
             self.bot_cfg.hard_max_bid_cap = int(self.var_cap.get().replace(",", "").strip())
         except ValueError:
             pass
+        self.bot_cfg.save_user_config()
 
     def _toggle_bot(self) -> None:
         self._sync_cfg()
         if not self.controller._running:
+            if IS_MACOS:
+                perms = get_permission_status()
+                if not perms["screen_capture"]:
+                    self._append_log("⚠ 尚未授予「屏幕录制」权限，可能无法识别游戏画面。请点击右上角「⚠ 屏幕录制」授权后重启应用。", "warn")
+                if self.bot_cfg.auto_click_enabled and not perms["accessibility"]:
+                    self._append_log("⚠ 尚未授予「辅助功能」权限，自动点击将被 macOS 拦截（当前仅识图辅助）。请点击右上角「⚠ 辅助功能」勾选授权。", "warn")
             if self.bot_cfg.auto_click_enabled:
                 self.var_topmost.set(False)
                 self.root.attributes("-topmost", False)
             self.controller.start()
             self.btn_start.set_style(text="⏹  停止实时托管 (F10)", bg=PAL["red"], hover_bg="#FB7185", fg="#FFFFFF", border=PAL["red"])
-            self._append_log("已启动全自动实时托管（已自动关闭置顶防遮挡 · F8/F9 切换点击 · F10 急停）", "ok")
+            hk = "Fn+F8/F9 切换点击 · Fn+F10 急停" if IS_MACOS else "F8/F9 切换点击 · F10 急停"
+            self._append_log(f"已启动全自动实时托管（已自动关闭置顶防遮挡 · {hk}）", "ok")
         else:
             self.controller.stop()
             self.btn_start.set_style(text="▶  启动实时托管", bg=PAL["lime"], hover_bg="#E2FF4D", fg="#0B0E14", border=PAL["lime"])
             self._append_log("已停止实时托管。", "warn")
+
+    def _toggle_auto_click_hotkey(self) -> None:
+        new_val = not self.var_auto.get()
+        self.var_auto.set(new_val)
+        self._sync_cfg()
+        self._append_log(
+            "快捷键切换：已恢复全自动键鼠操控。" if new_val else "快捷键切换：已暂停自动点击（仅识图辅助）。",
+            "ok" if new_val else "warn",
+        )
+
+    def _emergency_stop_hotkey(self) -> None:
+        if self.controller._running:
+            self._toggle_bot()
+            self._append_log("🛑 已触发 F10 紧急停止托管！", "warn")
+
+    def _prompt_macos_perm(self, pane: str) -> None:
+        if pane == "accessibility":
+            ok = request_accessibility_permission()
+            if not ok:
+                open_privacy_settings("accessibility")
+                self._append_log("已打开「系统设置 → 隐私与安全性 → 辅助功能」，请勾选本应用开关（生效后徽标自动变绿）。", "info")
+        else:
+            ok = request_screen_capture_permission()
+            if not ok:
+                open_privacy_settings("screen_capture")
+                self._append_log("已打开「系统设置 → 隐私与安全性 → 屏幕录制」，请勾选本应用开关并在提示时重启应用。", "info")
+        self._refresh_macos_perm_badges()
+
+    def _refresh_macos_perm_badges(self) -> None:
+        if not IS_MACOS:
+            return
+        perms = get_permission_status()
+        if self._lbl_ax_perm is not None:
+            ax_ok = perms["accessibility"]
+            self._lbl_ax_perm.configure(
+                text="✓ 辅助功能" if ax_ok else "⚠ 辅助功能",
+                bg=PAL["green_bg"] if ax_ok else PAL["amber_bg"],
+                fg=PAL["green"] if ax_ok else PAL["amber"],
+            )
+        if self._lbl_sc_perm is not None:
+            sc_ok = perms["screen_capture"]
+            self._lbl_sc_perm.configure(
+                text="✓ 屏幕录制" if sc_ok else "⚠ 屏幕录制",
+                bg=PAL["green_bg"] if sc_ok else PAL["amber_bg"],
+                fg=PAL["green"] if sc_ok else PAL["amber"],
+            )
+
+    def _poll_macos_permissions(self) -> None:
+        try:
+            self._refresh_macos_perm_badges()
+        except Exception:
+            pass
+        self.root.after(3000, self._poll_macos_permissions)
 
     def _scan_once(self) -> None:
         self._sync_cfg()
@@ -1170,9 +1340,9 @@ class AuctionHUDApp:
         self.txt_live_log.insert("end", msg + "\n", tag)
         self.txt_live_log.see("end")
         with self._lan_lock:
-            self._recent_events.insert(0, {"ts": time.time(), "text": msg})
-            if len(self._recent_events) > 30:
-                self._recent_events = self._recent_events[:30]
+            self._recent_events.insert(0, {"ts": time.time(), "text": msg, "tag": tag or "info"})
+            if len(self._recent_events) > 80:
+                self._recent_events = self._recent_events[:80]
 
     def _update_mini_qr(self) -> None:
         url = self.lan_monitor.url if self._lan_ok else "http://127.0.0.1:8765"
@@ -1199,8 +1369,8 @@ class AuctionHUDApp:
         body = tk.Frame(top, bg=PAL["surface"], padx=20, pady=18, highlightthickness=1, highlightbackground=PAL["border"])
         body.pack(padx=14, pady=14)
 
-        tk.Label(body, text="PHAETHON · 局域网实时监控网页", bg=PAL["surface"], fg=PAL["lime"], font=(FONT_UI, 12, "bold")).pack()
-        tk.Label(body, text="手机连接同一 Wi-Fi，扫码即可随时看收益、阶段与实时画面（只读安全）", bg=PAL["surface"], fg=PAL["fg_sub"], font=(FONT_UI, 8)).pack(pady=(3, 12))
+        tk.Label(body, text="PHAETHON · 局域网实时控制台", bg=PAL["surface"], fg=PAL["lime"], font=(FONT_UI, 12, "bold")).pack()
+        tk.Label(body, text="手机连接同一 Wi-Fi，扫码即可查看实时盘面、曲线分析并远程操控托管", bg=PAL["surface"], fg=PAL["fg_sub"], font=(FONT_UI, 8)).pack(pady=(3, 12))
 
         qr_lbl = tk.Label(body, bg="#FFFFFF", padx=6, pady=6)
         qr_lbl.pack()
@@ -1237,10 +1407,513 @@ class AuctionHUDApp:
         PillButton(btn_row, "📋 复制网址", copy_url, bg=PAL["cyan_bg"], hover_bg="#163850", fg=PAL["cyan"], border=PAL["cyan"], width=120, height=32, radius=8, font=(FONT_UI, 9, "bold")).pack(side="left", expand=True, padx=(0, 6))
         PillButton(btn_row, "关闭", top.destroy, width=100, height=32, radius=8, font=(FONT_UI, 9)).pack(side="right", expand=True, padx=(6, 0))
 
+    def _get_cached_results_bundle(self) -> Dict[str, Any]:
+        """Cache parsed `match_results.jsonl` by (mtime, size) so `/api/summary` does zero disk parsing."""
+        rp = self.controller.results_path
+        mt, sz = 0.0, 0
+        try:
+            st_os = os.stat(rp)
+            mt, sz = float(st_os.st_mtime), int(st_os.st_size)
+        except OSError:
+            pass
+        c_mt, c_sz, c_data = self._results_cache
+        if c_data and c_mt == mt and c_sz == sz:
+            return c_data
+
+        rows = self.controller.load_match_results()
+        total = len(rows)
+        profits = [int(r.get("my_net_profit") or 0) for r in rows]
+        balances = [r.get("balance_after") for r in rows]
+        won_cnt = sum(1 for r in rows if r.get("won"))
+        pos_cnt = sum(1 for p in profits if p > 0)
+        neg_cnt = sum(1 for p in profits if p < 0)
+        net_sum = sum(profits)
+        avg_p = int(round(net_sum / total)) if total else 0
+        best_p = max(profits) if profits else 0
+        worst_p = min(profits) if profits else 0
+        pos_rate = (pos_cnt / total * 100.0) if total else 0.0
+
+        # Recent hourly estimate (last up to 30 timestamped matches)
+        ts_rows = [r for r in rows if r.get("ts")]
+        hourly_rate: Optional[int] = None
+        mph: Optional[float] = None
+        if len(ts_rows) >= 2:
+            sub = ts_rows[-min(30, len(ts_rows)):]
+            dt_h = (float(sub[-1]["ts"]) - float(sub[0]["ts"])) / 3600.0
+            if dt_h >= 0.08:
+                hourly_rate = int(round(sum(int(x.get("my_net_profit") or 0) for x in sub) / dt_h))
+                mph = round(len(sub) / dt_h, 1)
+
+        all_matches = []
+        for idx, r in enumerate(reversed(rows)):
+            seq = total - idx
+            room_name = str(r.get("room", "大众场"))
+            won = bool(r.get("won"))
+            prof = int(r.get("my_net_profit") or 0)
+            sunk_v = int(r.get("sunk_cost") or 0)
+            entry_v = int(ROOM_PROFILES.get(room_name, ROOM_PROFILES["大众场"]).entry_fee)
+            clue_v = max(0, sunk_v - entry_v)
+            if won and prof >= 0:
+                outcome = "获拍盈利"
+            elif won and prof < 0:
+                outcome = "获拍亏损"
+            elif (not won) and prof > 0:
+                outcome = "弃标吃返还"
+            elif (not won) and prof < 0:
+                if entry_v > 0 and clue_v == 0 and abs(prof) <= entry_v:
+                    outcome = "入场费亏"
+                elif entry_v > 0:
+                    outcome = "入场+线索"
+                else:
+                    outcome = "线索费亏"
+            else:
+                outcome = "弃标平局"
+            m_obj: Dict[str, Any] = {
+                "seq": seq,
+                "ts": r.get("ts"),
+                "room": room_name,
+                "won": won,
+                "outcome": outcome,
+                "profit": prof,
+                "balance_after": r.get("balance_after"),
+                "model_v_mean": r.get("model_v_mean"),
+                "box_value": r.get("box_value"),
+                "winner_cost": r.get("winner_cost"),
+                "entry_fee": entry_v,
+                "clue_cost": clue_v,
+                "sunk_cost": sunk_v,
+                "source": str(r.get("source") or ""),
+            }
+            for opt_k in (
+                "winner_name", "winner_profit", "settlement_my_profit", "settlement_shot", "kept_red_items",
+                "model_v_median", "model_b_star", "model_uncertainty", "model_god_clue",
+                "ui_min_value", "ui_max_value", "clues", "my_bids", "final_bids", "players",
+            ):
+                val = r.get(opt_k)
+                if val is not None and val != [] and val != "":
+                    m_obj[opt_k] = val
+            if not m_obj.get("settlement_shot"):
+                cand_fn = f"match_{seq}.jpg"
+                if os.path.exists(os.path.join(self.controller.settlement_shots_dir, cand_fn)):
+                    m_obj["settlement_shot"] = cand_fn
+            all_matches.append(m_obj)
+
+        _slim_keys = ("seq", "ts", "room", "won", "outcome", "profit", "balance_after", "model_v_mean", "box_value", "winner_cost", "entry_fee", "clue_cost", "sunk_cost", "source")
+        latest3_slim = []
+        for m in all_matches[:3]:
+            sm = {k: m.get(k) for k in _slim_keys}
+            if m.get("kept_red_items"):
+                sm["kept_red_items"] = m["kept_red_items"]
+            latest3_slim.append(sm)
+
+        last_ts = int(rows[-1]["ts"]) if (rows and rows[-1].get("ts")) else 0
+        ver = f"{total}-{last_ts}-{net_sum}"
+        bundle = {
+            "results_ver": ver,
+            "stats": {
+                "total": total,
+                "won_cnt": won_cnt,
+                "lost_cnt": total - won_cnt,
+                "pos_cnt": pos_cnt,
+                "neg_cnt": neg_cnt,
+                "net_sum": net_sum,
+                "avg_profit": avg_p,
+                "best_profit": best_p,
+                "worst_profit": worst_p,
+                "pos_rate": pos_rate,
+                "hourly_rate": hourly_rate,
+                "matches_per_hour": mph,
+            },
+            "profits": profits,
+            "balances": balances,
+            "all_matches": all_matches,
+            "spark20": profits[-20:],
+            "latest3": latest3_slim,
+            "last_balance": rows[-1].get("balance_after") if rows else None,
+        }
+        self._results_cache = (mt, sz, bundle)
+        return bundle
+
+    def _get_lan_ui_events(self) -> List[Dict[str, Any]]:
+        with self._lan_lock:
+            return list(self._recent_events[:60])
+
+    def _build_lan_history(self) -> Dict[str, Any]:
+        b = self._get_cached_results_bundle()
+        return {
+            "results_ver": b["results_ver"],
+            "stats": b["stats"],
+            "profits": b["profits"],
+            "balances": b["balances"],
+            "all_matches": b["all_matches"],
+        }
+
+    def _build_lan_summary(self) -> Dict[str, Any]:
+        """Ultra-compact (~1.2 KB) payload for the minimal Overview page & background heartbeat."""
+        with self._lan_lock:
+            snap = self._latest_snap
+        b = self._get_cached_results_bundle()
+        now = time.time()
+        up_s = int(max(0.0, now - self.controller._start_ts))
+        up_h, rem = divmod(up_s, 3600)
+        up_m, up_sec = divmod(rem, 60)
+        uptime_text = f"{up_h}h {up_m:02d}m" if up_h else f"{up_m}m {up_sec:02d}s"
+
+        cfg = self.bot_cfg
+        room = cfg.room
+        next_room, next_target = None, None
+        if room == "大众场":
+            next_room, next_target = "新贵场", cfg.rising_upgrade_balance
+        elif room == "新贵场":
+            next_room, next_target = "富豪场", cfg.high_upgrade_balance
+
+        phase = snap.phase if snap else GamePhase.UNKNOWN
+        in_round = phase in (
+            GamePhase.PERSONAL_CLUE,
+            GamePhase.PUBLIC_CLUE,
+            GamePhase.RARE_CLUE_AUCTION,
+            GamePhase.FINAL_AUCTION,
+        )
+        obs = snap.observation if snap else None
+        hero_action = ""
+        hero_label = PHASE_LABELS.get(phase, phase.value)
+        hero_title = f"当前：{hero_label}"
+        hero_reason = (snap.action_executed or snap.status_message) if snap else "等待机器人启动..."
+        if snap and snap.bid_decision:
+            bd = snap.bid_decision
+            hero_action = bd.action
+            hero_label = ACTION_LABELS.get(bd.action, (bd.action, "", ""))[0]
+            hero_title = (
+                f"{hero_label} · {bd.recommended_bid:,}"
+                if bd.action in ("BID", "BAIT")
+                else f"{hero_label}（上限 {bd.max_optimal_bid:,}）"
+            )
+            hero_reason = bd.reason
+        elif snap and snap.clue_decision:
+            cd = snap.clue_decision
+            hero_action = cd.action
+            hero_label = ACTION_LABELS.get(cd.action, (cd.action, "", ""))[0]
+            hero_title = hero_label
+            hero_reason = cd.reason
+
+        val_brief = None
+        if snap and snap.valuation:
+            v = snap.valuation
+            b_star = snap.bid_decision.max_optimal_bid if snap.bid_decision else int(v.v_mean * 0.88)
+            val_brief = {
+                "v_mean": round(v.v_mean),
+                "b_star": int(b_star),
+                "uncertainty": round(float(v.uncertainty_ratio), 3),
+                "god_clue": bool(v.god_clue_active),
+            }
+
+        sess_start = float(self.controller._start_ts)
+        sess_cnt = 0
+        sess_net = 0
+        for m in b["all_matches"]:
+            ts_m = m.get("ts")
+            if ts_m and float(ts_m) >= sess_start:
+                sess_cnt += 1
+                sess_net += int(m.get("profit") or 0)
+            else:
+                break
+
+        bal = (snap.latest_balance if (snap and snap.latest_balance) else self.controller._latest_balance) or b["last_balance"]
+        live_entry_fee = int(ROOM_PROFILES.get(room, ROOM_PROFILES["大众场"]).entry_fee)
+        live_sunk_cost = int(snap.sunk_cost) if snap else 0
+        live_clue_cost = max(0, live_sunk_cost - live_entry_fee) if in_round else 0
+        return {
+            "ts": round(now, 1),
+            "running": bool(self.controller._running),
+            "auto_click": bool(cfg.auto_click_enabled),
+            "auto_room_switch": bool(cfg.auto_room_switch),
+            "room": room,
+            "my_bidder": cfg.my_bidder,
+            "risk_mode": cfg.risk_mode,
+            "bid_cap": int(cfg.hard_max_bid_cap),
+            "window_title": snap.window_title if (snap and snap.window_found) else "未锁定",
+            "uptime_text": uptime_text,
+            "heartbeat_age_sec": round(now - snap.timestamp, 1) if snap else None,
+            "balance": bal,
+            "session_count": sess_cnt,
+            "session_net": sess_net,
+            "next_upgrade_room": next_room,
+            "next_upgrade_target": next_target,
+            "phase": phase.value,
+            "phase_cn": PHASE_LABELS.get(phase, phase.value),
+            "in_round": in_round,
+            "round_num": snap.round_num if snap else 1,
+            "seconds_left": round(float(snap.seconds_left), 1) if snap else 0.0,
+            "my_bids_used": snap.my_bids_used if snap else 0,
+            "entry_fee": live_entry_fee,
+            "clue_cost": live_clue_cost,
+            "sunk_cost": live_sunk_cost,
+            "curr_bid": int(obs.current_highest_bid) if obs else 0,
+            "staged_bid": int(obs.staged_my_bid) if obs else 0,
+            "am_highest": bool(obs.am_i_highest_bidder) if obs else False,
+            "my_ready_checked": bool(obs.my_ready_checked) if obs else False,
+            "lobby_selected_room": obs.lobby_selected_room if obs else None,
+            "hero_action": hero_action,
+            "hero_label": hero_label,
+            "hero_title": hero_title,
+            "hero_reason": hero_reason,
+            "val_brief": val_brief,
+            "stats": b["stats"],
+            "spark20": b["spark20"],
+            "latest3": b["latest3"],
+            "red_collection": self.controller.red_collection.summary(),
+            "results_ver": b["results_ver"],
+        }
+
+    def _build_lan_red_collection(self) -> Dict[str, Any]:
+        return self.controller.red_collection.export_for_ui(self._item_by_id)
+
+    def _build_lan_live_detail(self) -> Dict[str, Any]:
+        """Heavy live-match payload (28-bin histogram, 12x10 board, clues, OCR) — fetched only on Live tab."""
+        with self._lan_lock:
+            snap = self._latest_snap
+        obs = snap.observation if snap else None
+
+        val_obj = None
+        if snap and snap.valuation:
+            v = snap.valuation
+            b_star = snap.bid_decision.max_optimal_bid if snap.bid_decision else int(v.v_mean * 0.88)
+            val_obj = {
+                "p10": round(v.quantiles.get("p10", v.v_min)),
+                "p25": round(v.quantiles.get("p25", v.v_mean)),
+                "p50": round(v.quantiles.get("p50", v.v_median)),
+                "p75": round(v.quantiles.get("p75", v.v_mean)),
+                "p90": round(v.quantiles.get("p90", v.v_max)),
+                "v_min": round(v.v_min),
+                "v_max": round(v.v_max),
+                "v_mean": round(v.v_mean),
+                "v_median": round(v.v_median),
+                "v_std": round(v.v_std),
+                "b_star": int(b_star),
+                "uncertainty": round(v.uncertainty_ratio, 3),
+                "god_clue": bool(v.god_clue_active),
+                "estimated_tiles": [int(v.estimated_tiles[0]), int(v.estimated_tiles[1])] if v.estimated_tiles else [0, 0],
+                "prob_jackpot_4m": round(float(v.prob_jackpot_4m), 4),
+                "prob_z_assassin": round(float(v.prob_z_assassin), 4),
+                "ess": round(float(v.effective_sample_size), 1),
+                "notes": list(v.notes or [])[:6],
+                "histogram": self._build_val_histogram(v, n_bins=28),
+            }
+
+        bid_dec_obj = None
+        clue_dec_obj = None
+        if snap and snap.bid_decision:
+            bd = snap.bid_decision
+            bid_dec_obj = {
+                "action": bd.action,
+                "label": ACTION_LABELS.get(bd.action, (bd.action, "", ""))[0],
+                "recommended_bid": int(bd.recommended_bid),
+                "max_optimal_bid": int(bd.max_optimal_bid),
+                "expected_win_profit": round(float(bd.expected_win_profit)),
+                "expected_fold_refund": round(float(bd.expected_fold_refund)),
+                "expected_marginal_gain": round(float(bd.expected_marginal_gain)),
+                "win_profit_prob": round(float(bd.win_profit_prob), 4),
+                "reason": bd.reason,
+                "warnings": list(bd.warnings or []),
+            }
+        elif snap and snap.clue_decision:
+            cd = snap.clue_decision
+            clue_dec_obj = {
+                "action": cd.action,
+                "label": ACTION_LABELS.get(cd.action, (cd.action, "", ""))[0],
+                "target_index": cd.target_index,
+                "max_bid": int(cd.max_bid),
+                "expected_voi": round(float(cd.expected_voi)),
+                "use_3s_blitz_lock": bool(cd.use_3s_blitz_lock),
+                "reason": cd.reason,
+            }
+
+        board_items_out: List[Dict[str, Any]] = []
+        rarity_counts: Dict[str, int] = {"Z": 0, "S": 0, "A": 0, "B": 0, "C": 0, "?": 0}
+        if obs and obs.board_items:
+            for bi in obs.board_items:
+                bw, bh = 1, 1
+                if bi.shape and "x" in bi.shape.lower():
+                    try:
+                        p0, p1 = bi.shape.lower().split("x", 1)
+                        bw, bh = max(1, int(p0)), max(1, int(p1))
+                    except Exception:
+                        pass
+                rk = bi.rarity if bi.rarity in rarity_counts else "?"
+                rarity_counts[rk] += 1
+                cat_item = self._item_by_id.get(bi.exact_item_id) if bi.exact_item_id else None
+                board_items_out.append({
+                    "id": int(bi.slot_id),
+                    "row": bi.row,
+                    "col": bi.col,
+                    "w": bw,
+                    "h": bh,
+                    "shape": bi.shape or f"{bw}x{bh}",
+                    "is_dashed": bool(getattr(bi, "is_dashed", False)),
+                    "rarity": bi.rarity or "?",
+                    "category": bi.category or (cat_item.category if cat_item else None),
+                    "exact_item_id": bi.exact_item_id,
+                    "exact_price": bi.exact_price if bi.exact_price is not None else (cat_item.price if cat_item else None),
+                    "icon_file": cat_item.icon_file if cat_item else None,
+                })
+
+        clue_cands_out: List[Dict[str, Any]] = []
+        if obs and obs.clue_candidates:
+            for cc in obs.clue_candidates:
+                clue_cands_out.append({
+                    "index": int(cc.index),
+                    "title": str(cc.title or ""),
+                    "cost": int(cc.cost or 0),
+                    "star_grade": int(cc.star_grade or 0),
+                    "is_target": bool(clue_dec_obj and clue_dec_obj.get("target_index") == cc.index),
+                    "is_leading": bool(obs.leading_rare_clue_index == cc.index),
+                })
+
+        roi_keys = (
+            "phase_banner", "balance_bar", "ui_valuation_bar", "board_grid",
+            "clue_card_1", "clue_card_2", "clue_card_3",
+            "bid_1st_row", "bid_staged_area", "bid_min_btn", "confirm_bid_btn",
+            "bid_plus_small_btn", "bid_plus_big_btn", "early_auction_btn",
+            "match_ready_btn", "match_confirm_ready_btn", "settlement_next_btn", "warehouse_next_btn",
+        )
+        # Live current-match bidding snapshot + recent historical auction prices (for Live tab module!)
+        with self.controller._lock:
+            live_board_map = dict(self.controller._final_bid_board_best)
+            live_my_bids = list(self.controller._my_bid_history)
+            live_opp_hist = [int(b) for _, b in self.controller.opponent_history[-12:]]
+        live_board_sorted = sorted(live_board_map.values(), key=lambda x: int(x.get("bid") or 0), reverse=True)
+        for idx_lb, row_lb in enumerate(live_board_sorted, 1):
+            row_lb = dict(row_lb)
+            row_lb["rank"] = idx_lb
+            live_board_sorted[idx_lb - 1] = row_lb
+
+        hist_bundle = self._get_cached_results_bundle()
+        recent_bid_history: List[Dict[str, Any]] = []
+        for m in hist_bundle["all_matches"][:25]:
+            fb = m.get("final_bids") or []
+            winner_bid = fb[0].get("bid") if (isinstance(fb, list) and fb) else None
+            recent_bid_history.append({
+                "seq": m["seq"],
+                "ts": m.get("ts"),
+                "room": m["room"],
+                "won": m["won"],
+                "outcome": m["outcome"],
+                "profit": m["profit"],
+                "box_value": m.get("box_value"),
+                "winner_cost": m.get("winner_cost"),
+                "winner_bid": winner_bid,
+                "winner_name": m.get("winner_name"),
+                "winner_profit": m.get("winner_profit"),
+                "model_v_mean": m.get("model_v_mean"),
+                "model_b_star": m.get("model_b_star"),
+                "my_bids": m.get("my_bids") or [],
+                "final_bids": fb,
+                "players": m.get("players") or [],
+                "clues": m.get("clues") or [],
+                "entry_fee": m.get("entry_fee"),
+                "clue_cost": m.get("clue_cost"),
+                "ui_min_value": m.get("ui_min_value"),
+                "ui_max_value": m.get("ui_max_value"),
+                "settlement_shot": m.get("settlement_shot"),
+            })
+
+        return {
+            "phase": snap.phase.value if snap else "UNKNOWN",
+            "room": self.bot_cfg.room,
+            "curr_bid": int(obs.current_highest_bid) if obs else 0,
+            "valuation": val_obj,
+            "bid_decision": bid_dec_obj,
+            "clues": {
+                "candidates": clue_cands_out,
+                "decision": clue_dec_obj,
+                "accumulated": list(snap.accumulated_clue_texts) if snap else [],
+            },
+            "board": {
+                "items": board_items_out,
+                "rarity_counts": rarity_counts,
+                "revealed_tiles": int(obs.revealed_tiles_count) if obs else 0,
+                "total_cells": 120,
+            },
+            "live": {
+                "staged_bid": int(obs.staged_my_bid) if obs else 0,
+                "small_step": int(obs.small_bid_step) if obs else 20000,
+                "big_step": int(obs.big_bid_step) if obs else 100000,
+                "am_highest": bool(obs.am_i_highest_bidder) if obs else False,
+                "ui_min": round(obs.ui_min_value) if (obs and obs.ui_min_value is not None) else None,
+                "ui_max": round(obs.ui_max_value) if (obs and obs.ui_max_value is not None) else None,
+                "revealed_tiles": int(obs.revealed_tiles_count) if obs else 0,
+                "bottom_row_excl": obs.bottom_most_row_exclusive if obs else None,
+                "raw_ocr": dict(obs.raw_ocr_lines) if (obs and obs.raw_ocr_lines) else {},
+            },
+            "live_bids": {
+                "leaderboard": live_board_sorted,
+                "my_bids": live_my_bids,
+                "opp_history": live_opp_hist,
+            },
+            "recent_bid_history": recent_bid_history,
+            "calibration_regions": {k: list(self.calibration.regions[k]) for k in roi_keys if k in self.calibration.regions},
+        }
+
+    def _build_lan_control_state(self) -> Dict[str, Any]:
+        """Config, windows & permissions — fetched only when opening the Control tab (auth-gated externally)."""
+        now = time.time()
+        cfg = self.bot_cfg
+        cached_ts, cached_wins = self._lan_windows_cache
+        if now - cached_ts > 4.0:
+            cached_wins = self._list_windows_for_lan()
+            self._lan_windows_cache = (now, cached_wins)
+        with self._lan_lock:
+            snap = self._latest_snap
+        obs = snap.observation if snap else None
+        return {
+            "running": bool(self.controller._running),
+            "auto_click": bool(cfg.auto_click_enabled),
+            "small_step": int(obs.small_bid_step) if obs else 20000,
+            "big_step": int(obs.big_bid_step) if obs else 100000,
+            "config": {
+                "room": cfg.room,
+                "my_bidder": cfg.my_bidder,
+                "risk_mode": cfg.risk_mode,
+                "auto_click": bool(cfg.auto_click_enabled),
+                "auto_requeue": bool(cfg.auto_requeue),
+                "auto_room_switch": bool(cfg.auto_room_switch),
+                "auto_claim_rewards": bool(cfg.auto_claim_rewards),
+                "auto_keep_red_collection": bool(cfg.auto_keep_red_collection),
+                "cloud_mode": bool(cfg.cloud_mode),
+                "cloud_latency_ms": int(cfg.cloud_latency_ms),
+                "hard_max_bid_cap": int(cfg.hard_max_bid_cap),
+                "poll_interval_sec": round(float(cfg.poll_interval_sec), 2),
+                "action_cooldown_sec": round(float(cfg.action_cooldown_sec), 2),
+                "rising_upgrade_balance": int(cfg.rising_upgrade_balance),
+                "rising_downgrade_balance": int(cfg.rising_downgrade_balance),
+                "high_upgrade_balance": int(cfg.high_upgrade_balance),
+                "high_downgrade_balance": int(cfg.high_downgrade_balance),
+                "preferred_hwnd": cfg.preferred_hwnd,
+            },
+            "options": {
+                "rooms": list(ROOM_PROFILES.keys()),
+                "room_default_caps": dict(ROOM_DEFAULT_BID_CAPS),
+                "bidders": list(BIDDER_PROFILES.keys()),
+                "risk_modes": [
+                    {"value": "conservative", "label": "稳健保守"},
+                    {"value": "balanced", "label": "均衡推荐"},
+                    {"value": "aggressive", "label": "激进抢拍"},
+                ],
+            },
+            "windows": cached_wins,
+            "system": {
+                "platform": sys.platform,
+                "permissions": get_permission_status(),
+                "lan_ips": list(self.lan_monitor.ip_candidates),
+                "selected_ip": self.lan_monitor.selected_ip,
+                "port": int(self.lan_monitor.port),
+            },
+        }
+
     def _build_lan_status(self) -> Dict[str, Any]:
         with self._lan_lock:
             snap = self._latest_snap
-            mem_events = list(self._recent_events[:15])
+            mem_events = list(self._recent_events[:50])
 
         rows = self.controller.load_match_results()
         total = len(rows)
@@ -1267,7 +1940,9 @@ class AuctionHUDApp:
             elif (not won) and prof > 0:
                 outcome = "💰 弃标吃返还"
             elif (not won) and prof < 0:
-                outcome = "➖ 弃标(线索费)"
+                rm_ef = int(ROOM_PROFILES.get(str(r.get("room", "大众场")), ROOM_PROFILES["大众场"]).entry_fee)
+                cl_c = max(0, int(r.get("sunk_cost") or 0) - rm_ef)
+                outcome = "➖ 弃标(入场费)" if (rm_ef > 0 and cl_c == 0 and abs(prof) <= rm_ef) else ("➖ 弃标(入场+线索)" if rm_ef > 0 else "➖ 弃标(线索费)")
             else:
                 outcome = "➖ 弃标平局"
             all_matches.append({
@@ -1282,6 +1957,7 @@ class AuctionHUDApp:
                 "box_value": r.get("box_value"),
                 "winner_cost": r.get("winner_cost"),
                 "sunk_cost": int(r.get("sunk_cost") or 0),
+                "source": str(r.get("source") or ""),
             })
         recent_matches = all_matches[:20]
 
@@ -1311,14 +1987,31 @@ class AuctionHUDApp:
         if snap and snap.valuation:
             v = snap.valuation
             b_star = snap.bid_decision.max_optimal_bid if snap.bid_decision else int(v.v_mean * 0.88)
+            hist_obj = self._build_val_histogram(v, n_bins=28)
             val_obj = {
-                "p10": round(v.quantiles["p10"]),
+                "p10": round(v.quantiles.get("p10", v.v_min)),
+                "p25": round(v.quantiles.get("p25", v.v_mean)),
+                "p50": round(v.quantiles.get("p50", v.v_median)),
+                "p75": round(v.quantiles.get("p75", v.v_mean)),
+                "p90": round(v.quantiles.get("p90", v.v_max)),
+                "v_min": round(v.v_min),
+                "v_max": round(v.v_max),
                 "v_mean": round(v.v_mean),
-                "p90": round(v.quantiles["p90"]),
+                "v_median": round(v.v_median),
+                "v_std": round(v.v_std),
                 "b_star": int(b_star),
                 "uncertainty": round(v.uncertainty_ratio, 3),
                 "god_clue": bool(v.god_clue_active),
+                "estimated_tiles": [int(v.estimated_tiles[0]), int(v.estimated_tiles[1])] if v.estimated_tiles else [0, 0],
+                "prob_jackpot_4m": round(float(v.prob_jackpot_4m), 4),
+                "prob_z_assassin": round(float(v.prob_z_assassin), 4),
+                "ess": round(float(v.effective_sample_size), 1),
+                "notes": list(v.notes or [])[:6],
+                "histogram": hist_obj,
             }
+
+        bid_dec_obj = None
+        clue_dec_obj = None
         if snap and snap.bid_decision:
             bd = snap.bid_decision
             lbl = ACTION_LABELS.get(bd.action, (bd.action, "", ""))[0]
@@ -1328,20 +2021,122 @@ class AuctionHUDApp:
                 else f"{lbl} (上限 {bd.max_optimal_bid:,})"
             )
             hero_reason = bd.reason
+            bid_dec_obj = {
+                "action": bd.action,
+                "label": lbl,
+                "recommended_bid": int(bd.recommended_bid),
+                "max_optimal_bid": int(bd.max_optimal_bid),
+                "expected_win_profit": round(float(bd.expected_win_profit)),
+                "expected_fold_refund": round(float(bd.expected_fold_refund)),
+                "expected_marginal_gain": round(float(bd.expected_marginal_gain)),
+                "win_profit_prob": round(float(bd.win_profit_prob), 4),
+                "reason": bd.reason,
+                "warnings": list(bd.warnings or []),
+            }
         elif snap and snap.clue_decision:
             cd = snap.clue_decision
             lbl = ACTION_LABELS.get(cd.action, (cd.action, "", ""))[0]
             hero_title = f"线索决策：{lbl}"
             hero_reason = cd.reason
+            clue_dec_obj = {
+                "action": cd.action,
+                "label": lbl,
+                "target_index": cd.target_index,
+                "max_bid": int(cd.max_bid),
+                "expected_voi": round(float(cd.expected_voi)),
+                "use_3s_blitz_lock": bool(cd.use_3s_blitz_lock),
+                "reason": cd.reason,
+            }
+
+        obs = snap.observation if snap else None
+        board_items_out: List[Dict[str, Any]] = []
+        rarity_counts: Dict[str, int] = {"Z": 0, "S": 0, "A": 0, "B": 0, "C": 0, "?": 0}
+        if obs and obs.board_items:
+            for bi in obs.board_items:
+                bw, bh = 1, 1
+                if bi.shape and "x" in bi.shape.lower():
+                    try:
+                        p0, p1 = bi.shape.lower().split("x", 1)
+                        bw, bh = max(1, int(p0)), max(1, int(p1))
+                    except Exception:
+                        pass
+                rk = bi.rarity if bi.rarity in rarity_counts else "?"
+                rarity_counts[rk] += 1
+                cat_item = self._item_by_id.get(bi.exact_item_id) if bi.exact_item_id else None
+                board_items_out.append({
+                    "id": int(bi.slot_id),
+                    "row": bi.row,
+                    "col": bi.col,
+                    "w": bw,
+                    "h": bh,
+                    "shape": bi.shape or f"{bw}x{bh}",
+                    "is_dashed": bool(getattr(bi, "is_dashed", False)),
+                    "rarity": bi.rarity or "?",
+                    "category": bi.category or (cat_item.category if cat_item else None),
+                    "exact_item_id": bi.exact_item_id,
+                    "exact_price": bi.exact_price if bi.exact_price is not None else (cat_item.price if cat_item else None),
+                    "icon_file": cat_item.icon_file if cat_item else None,
+                })
+
+        clue_cands_out: List[Dict[str, Any]] = []
+        if obs and obs.clue_candidates:
+            for cc in obs.clue_candidates:
+                clue_cands_out.append({
+                    "index": int(cc.index),
+                    "title": str(cc.title or ""),
+                    "cost": int(cc.cost or 0),
+                    "star_grade": int(cc.star_grade or 0),
+                    "category_hint": cc.category_hint,
+                    "rarity_hint": cc.rarity_hint,
+                    "is_target": bool(clue_dec_obj and clue_dec_obj.get("target_index") == cc.index),
+                    "is_leading": bool(obs.leading_rare_clue_index == cc.index),
+                })
+
+        live_obj = {
+            "staged_bid": int(obs.staged_my_bid) if obs else 0,
+            "small_step": int(obs.small_bid_step) if obs else 20000,
+            "big_step": int(obs.big_bid_step) if obs else 100000,
+            "am_highest": bool(obs.am_i_highest_bidder) if obs else False,
+            "bids_used_known": bool(obs.my_bids_used_known) if obs else False,
+            "personal_bought": bool(obs.personal_bought_this_round) if obs else False,
+            "my_ready_checked": bool(obs.my_ready_checked) if obs else False,
+            "leading_rare_idx": obs.leading_rare_clue_index if obs else None,
+            "lobby_selected_room": obs.lobby_selected_room if obs else None,
+            "settlement_animating": bool(obs.settlement_animating) if obs else False,
+            "ui_min": round(obs.ui_min_value) if (obs and obs.ui_min_value is not None) else None,
+            "ui_max": round(obs.ui_max_value) if (obs and obs.ui_max_value is not None) else None,
+            "revealed_tiles": int(obs.revealed_tiles_count) if obs else 0,
+            "bottom_row_excl": obs.bottom_most_row_exclusive if obs else None,
+            "total_clues": int(snap.total_clues_accumulated) if snap else 0,
+            "raw_ocr": dict(obs.raw_ocr_lines) if (obs and obs.raw_ocr_lines) else {},
+        }
+
+        cfg = self.bot_cfg
+        cached_ts, cached_wins = self._lan_windows_cache
+        if now - cached_ts > 4.0:
+            cached_wins = self._list_windows_for_lan()
+            self._lan_windows_cache = (now, cached_wins)
+
+        roi_keys = (
+            "phase_banner", "balance_bar", "ui_valuation_bar", "board_grid",
+            "clue_card_1", "clue_card_2", "clue_card_3",
+            "clue_btn_1", "clue_btn_2", "clue_btn_3",
+            "bid_1st_row", "bid_staged_area", "bid_min_btn", "confirm_bid_btn",
+            "bid_plus_small_btn", "bid_plus_big_btn", "early_auction_btn",
+            "match_ready_btn", "match_confirm_ready_btn", "settlement_next_btn", "warehouse_next_btn",
+        )
+        cal_rois = {k: list(self.calibration.regions[k]) for k in roi_keys if k in self.calibration.regions}
 
         return {
+            "controls_enabled": True,
             "running": bool(self.controller._running),
-            "auto_click": bool(self.bot_cfg.auto_click_enabled),
-            "auto_room_switch": bool(self.bot_cfg.auto_room_switch),
+            "auto_click": bool(cfg.auto_click_enabled),
+            "auto_room_switch": bool(cfg.auto_room_switch),
             "room": room,
-            "bid_cap": int(self.bot_cfg.hard_max_bid_cap),
+            "bid_cap": int(cfg.hard_max_bid_cap),
             "window_title": snap.window_title if (snap and snap.window_found) else "未锁定",
             "uptime_text": uptime_text,
+            "session_start_ts": float(self.controller._start_ts),
             "heartbeat_age_sec": round(now - snap.timestamp, 1) if snap else None,
             "balance": snap.latest_balance if (snap and snap.latest_balance) else self.controller._latest_balance,
             "next_upgrade_room": next_room,
@@ -1353,10 +2148,62 @@ class AuctionHUDApp:
             "seconds_left": snap.seconds_left if snap else 0.0,
             "my_bids_used": snap.my_bids_used if snap else 0,
             "sunk_cost": snap.sunk_cost if snap else 0,
-            "curr_bid": snap.observation.current_highest_bid if (snap and snap.observation) else 0,
+            "curr_bid": obs.current_highest_bid if obs else 0,
             "hero_title": hero_title,
             "hero_reason": hero_reason,
             "valuation": val_obj,
+            "bid_decision": bid_dec_obj,
+            "clues": {
+                "candidates": clue_cands_out,
+                "decision": clue_dec_obj,
+                "accumulated": list(snap.accumulated_clue_texts) if snap else [],
+            },
+            "board": {
+                "items": board_items_out,
+                "rarity_counts": rarity_counts,
+                "revealed_tiles": live_obj["revealed_tiles"],
+                "total_cells": 120,
+            },
+            "live": live_obj,
+            "config": {
+                "room": cfg.room,
+                "my_bidder": cfg.my_bidder,
+                "risk_mode": cfg.risk_mode,
+                "auto_click": bool(cfg.auto_click_enabled),
+                "auto_requeue": bool(cfg.auto_requeue),
+                "auto_room_switch": bool(cfg.auto_room_switch),
+                "auto_claim_rewards": bool(cfg.auto_claim_rewards),
+                "auto_keep_red_collection": bool(cfg.auto_keep_red_collection),
+                "cloud_mode": bool(cfg.cloud_mode),
+                "cloud_latency_ms": int(cfg.cloud_latency_ms),
+                "hard_max_bid_cap": int(cfg.hard_max_bid_cap),
+                "poll_interval_sec": round(float(cfg.poll_interval_sec), 2),
+                "action_cooldown_sec": round(float(cfg.action_cooldown_sec), 2),
+                "rising_upgrade_balance": int(cfg.rising_upgrade_balance),
+                "rising_downgrade_balance": int(cfg.rising_downgrade_balance),
+                "high_upgrade_balance": int(cfg.high_upgrade_balance),
+                "high_downgrade_balance": int(cfg.high_downgrade_balance),
+                "preferred_hwnd": cfg.preferred_hwnd,
+            },
+            "options": {
+                "rooms": list(ROOM_PROFILES.keys()),
+                "room_default_caps": dict(ROOM_DEFAULT_BID_CAPS),
+                "bidders": list(BIDDER_PROFILES.keys()),
+                "risk_modes": [
+                    {"value": "conservative", "label": "稳健保守"},
+                    {"value": "balanced", "label": "均衡推荐"},
+                    {"value": "aggressive", "label": "激进抢拍"},
+                ],
+            },
+            "windows": cached_wins,
+            "system": {
+                "platform": sys.platform,
+                "permissions": get_permission_status(),
+                "lan_ips": list(self.lan_monitor.ip_candidates),
+                "selected_ip": self.lan_monitor.selected_ip,
+                "port": int(self.lan_monitor.port),
+            },
+            "calibration_regions": cal_rois,
             "stats": {
                 "total": total,
                 "won_cnt": won_cnt,
@@ -1374,6 +2221,448 @@ class AuctionHUDApp:
             "all_matches": all_matches,
             "recent_matches": recent_matches,
             "recent_events": mem_events,
+        }
+
+    @staticmethod
+    def _build_val_histogram(v: Any, n_bins: int = 28) -> Optional[Dict[str, Any]]:
+        try:
+            import numpy as np
+            samples = np.asarray(v.samples, dtype=np.float64)
+            if samples.size < 10:
+                return None
+            weights = np.asarray(v.weights, dtype=np.float64) if v.weights is not None else None
+            lo = float(np.percentile(samples, 1))
+            hi = float(np.percentile(samples, 99))
+            if hi <= lo:
+                lo = float(samples.min())
+                hi = float(samples.max())
+            if hi <= lo:
+                hi = lo + 10000.0
+            counts, _ = np.histogram(samples, bins=n_bins, range=(lo, hi), weights=weights)
+            mx = float(counts.max()) if counts.size else 0.0
+            norm = [round(float(c / mx), 4) if mx > 0 else 0.0 for c in counts]
+            return {"lo": round(lo), "hi": round(hi), "bins": norm}
+        except Exception:
+            return None
+
+    def _list_windows_for_lan(self) -> List[Dict[str, Any]]:
+        try:
+            wins = self.controller.driver.list_visible_windows(exclude_self=True)
+            return [
+                {
+                    "hwnd": int(w.hwnd),
+                    "title": w.title,
+                    "process": w.process_name,
+                    "width": int(w.width),
+                    "height": int(w.height),
+                    "is_cloud": bool(w.is_cloud),
+                    "label": w.display_label(),
+                }
+                for w in wins[:15]
+            ]
+        except Exception:
+            return []
+
+    def _capture_live_frame_for_lan(self):
+        try:
+            win = self.controller.driver.find_zzz_window(preferred_hwnd=self.bot_cfg.preferred_hwnd)
+            if win is None:
+                return None
+            return self.controller.vision.capture_window(win)
+        except Exception:
+            return None
+
+    def _build_lan_catalog(self) -> Dict[str, Any]:
+        return {
+            "summary": self.catalog.summary_stats(),
+            "categories": list(CATEGORIES),
+            "rarities": list(RARITIES),
+            "shapes": [f"{s[0]}x{s[1]}" if isinstance(s, (list, tuple)) and len(s) == 2 else str(s) for s in VALID_SHAPES],
+            "items": [
+                {
+                    "id": int(it.id),
+                    "category": it.category,
+                    "rarity": it.rarity,
+                    "shape": it.shape,
+                    "tiles": int(it.tiles),
+                    "price": int(it.price),
+                    "vpt": round(float(it.value_per_tile), 1),
+                    "icon": it.icon_file,
+                }
+                for it in self.catalog.items
+            ],
+        }
+
+    def _sync_tk_vars_from_cfg(self) -> None:
+        cfg = self.bot_cfg
+        self.var_room.set(cfg.room)
+        self.var_bidder.set(cfg.my_bidder)
+        self.var_risk.set(self._risk_en_to_cn.get(cfg.risk_mode, "均衡推荐"))
+        self.var_auto.set(bool(cfg.auto_click_enabled))
+        self.var_requeue.set(bool(cfg.auto_requeue))
+        self.var_auto_room.set(bool(cfg.auto_room_switch))
+        self.var_cloud.set(bool(cfg.cloud_mode))
+        self.var_cap.set(str(int(cfg.hard_max_bid_cap)))
+        self.var_rtt.set(str(int(cfg.cloud_latency_ms)))
+        if cfg.preferred_hwnd is None:
+            self.var_target_win.set("自动检测 (云·绝区零 / 绝区零)")
+        else:
+            for lbl, hw in self._window_map.items():
+                if hw == cfg.preferred_hwnd:
+                    self.var_target_win.set(lbl)
+                    break
+        if self.controller._running:
+            self.btn_start.set_style(text="⏹  停止实时托管 (F10)", bg=PAL["red"], hover_bg="#FB7185", fg="#FFFFFF", border=PAL["red"])
+        else:
+            self.btn_start.set_style(text="▶  启动实时托管", bg=PAL["lime"], hover_bg="#E2FF4D", fg="#0B0E14", border=PAL["lime"])
+
+    def _handle_lan_control(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        action = str(payload.get("action") or "").strip()
+        if not action:
+            return {"ok": False, "error": "缺少 action 参数"}
+
+        def ui_log(msg: str, tag: str = "info") -> None:
+            self.root.after(0, lambda m=msg, t=tag: self._append_log(f"[手机远程] {m}", t))
+
+        if action == "start":
+            if not self.controller._running:
+                if self.bot_cfg.auto_click_enabled:
+                    self.root.after(0, lambda: (self.var_topmost.set(False), self.root.attributes("-topmost", False)))
+                self.controller.start()
+                self.root.after(0, self._sync_tk_vars_from_cfg)
+                ui_log("已启动实时托管", "ok")
+            return {"ok": True, "message": "已启动实时托管", "running": True}
+
+        if action in ("stop", "emergency_stop"):
+            if action == "emergency_stop":
+                self.bot_cfg.auto_click_enabled = False
+            self.controller.stop()
+            self.root.after(0, self._sync_tk_vars_from_cfg)
+            label = "已执行紧急停止并关闭自动点击" if action == "emergency_stop" else "已停止实时托管"
+            ui_log(label, "warn")
+            return {"ok": True, "message": label, "running": False, "auto_click": self.bot_cfg.auto_click_enabled}
+
+        if action == "toggle_run":
+            return self._handle_lan_control({"action": "stop" if self.controller._running else "start"})
+
+        if action == "scan_once":
+            threading.Thread(target=self.controller.step_once, daemon=True).start()
+            ui_log("已触发单次即时识图", "info")
+            return {"ok": True, "message": "已触发单次识图"}
+
+        if action == "reset_match":
+            self.controller.reset_match()
+            ui_log("已重置本局累计线索与投入", "info")
+            return {"ok": True, "message": "已重置本局数据"}
+
+        if action == "refresh_windows":
+            wins = self._list_windows_for_lan()
+            self._lan_windows_cache = (time.time(), wins)
+            self.root.after(0, self._refresh_windows)
+            return {"ok": True, "message": f"已刷新，检测到 {len(wins)} 个可见窗口", "windows": wins}
+
+        if action == "focus_window":
+            win = self.controller.driver.find_zzz_window(preferred_hwnd=self.bot_cfg.preferred_hwnd)
+            if win is None:
+                return {"ok": False, "error": "未检测到游戏窗口"}
+            ok = self.controller.driver.focus_window(win.hwnd)
+            ui_log(f"聚焦窗口 {win.title} ({'成功' if ok else '未置前'})", "info")
+            return {"ok": True, "message": f"已聚焦 {win.title}"}
+
+        if action == "switch_ip":
+            ip = str(payload.get("ip") or "").strip()
+            ips = self.lan_monitor.refresh_ips()
+            if ip not in ips:
+                return {"ok": False, "error": f"无效网卡 IP: {ip}"}
+            new_url = self.lan_monitor.set_ip(ip)
+            self.root.after(0, self._update_mini_qr)
+            return {"ok": True, "message": f"已切换至 {new_url}", "url": new_url}
+
+        if action == "hot_reload":
+            try:
+                os.makedirs(os.path.dirname(self._restart_flag_path), exist_ok=True)
+                with open(self._restart_flag_path, "w", encoding="utf-8") as f:
+                    f.write(str(time.time()))
+                ui_log("已触发热重载，约 2 秒后自动重启", "warn")
+                return {"ok": True, "message": "正在热重载，约 3 秒后自动恢复连接"}
+            except OSError as exc:
+                return {"ok": False, "error": f"写入 restart.flag 失败: {exc}"}
+
+        if action == "toggle_red_slot":
+            slot = str(payload.get("slot") or "").strip()
+            owned = bool(payload.get("owned"))
+            res = self.controller.red_collection.set_slot_owned(slot, owned)
+            if res.get("ok"):
+                lbl = "已收录" if owned else "未收录(缺)"
+                self._push_lan_event(f"[手机远程] 手动标记收藏品 {slot} → {lbl}", "ok")
+                return {"ok": True, "message": f"已标记 {slot} 为「{lbl}」", "summary": res.get("summary")}
+            return {"ok": False, "error": res.get("error", "更新失败")}
+
+        if action == "set_config":
+            cfg = self.bot_cfg
+            changed: List[str] = []
+            if "room" in payload:
+                rm = str(payload["room"])
+                if rm not in ROOM_PROFILES:
+                    return {"ok": False, "error": f"不支持的场次: {rm}"}
+                cfg.room = rm
+                changed.append(f"场次→{rm}")
+                if payload.get("sync_cap", False) and rm in ROOM_DEFAULT_BID_CAPS and "hard_max_bid_cap" not in payload:
+                    cfg.hard_max_bid_cap = int(ROOM_DEFAULT_BID_CAPS[rm])
+                    changed.append(f"止损→{cfg.hard_max_bid_cap:,}")
+            if "my_bidder" in payload:
+                bd = str(payload["my_bidder"])
+                if bd not in BIDDER_PROFILES:
+                    return {"ok": False, "error": f"不支持的竞拍人: {bd}"}
+                cfg.my_bidder = bd
+                changed.append(f"竞拍人→{bd}")
+            if "risk_mode" in payload:
+                rk = str(payload["risk_mode"])
+                if rk not in ("conservative", "balanced", "aggressive"):
+                    return {"ok": False, "error": f"不支持的策略风格: {rk}"}
+                cfg.risk_mode = rk
+                changed.append(f"风格→{self._risk_en_to_cn.get(rk, rk)}")
+            for key, attr, cn in (
+                ("auto_click", "auto_click_enabled", "自动点击"),
+                ("auto_requeue", "auto_requeue", "自动续局"),
+                ("auto_room_switch", "auto_room_switch", "自动换场"),
+                ("auto_claim_rewards", "auto_claim_rewards", "自动领每周奖励"),
+                ("auto_keep_red_collection", "auto_keep_red_collection", "未收录红品自动发仓"),
+                ("cloud_mode", "cloud_mode", "防吞点击"),
+            ):
+                if key in payload:
+                    val_b = bool(payload[key])
+                    setattr(cfg, attr, val_b)
+                    changed.append(f"{cn}→{'开' if val_b else '关'}")
+            int_bounds = (
+                ("hard_max_bid_cap", 50_000, 100_000_000, "止损红线"),
+                ("cloud_latency_ms", 40, 1000, "云延迟ms"),
+                ("rising_upgrade_balance", 500_000, 50_000_000, "新贵升场线"),
+                ("rising_downgrade_balance", 100_000, 50_000_000, "新贵降场线"),
+                ("high_upgrade_balance", 1_000_000, 100_000_000, "富豪升场线"),
+                ("high_downgrade_balance", 500_000, 100_000_000, "富豪降场线"),
+            )
+            for key, lo, hi, cn in int_bounds:
+                if key in payload and payload[key] is not None:
+                    try:
+                        iv = max(lo, min(hi, int(round(float(payload[key])))))
+                    except (ValueError, TypeError):
+                        return {"ok": False, "error": f"{cn} 数值无效"}
+                    setattr(cfg, key, iv)
+                    changed.append(f"{cn}→{iv:,}")
+            for key, lo_f, hi_f, cn in (
+                ("poll_interval_sec", 0.15, 3.0, "轮询间隔"),
+                ("action_cooldown_sec", 0.5, 5.0, "动作冷却"),
+            ):
+                if key in payload and payload[key] is not None:
+                    try:
+                        fv = round(max(lo_f, min(hi_f, float(payload[key]))), 2)
+                    except (ValueError, TypeError):
+                        return {"ok": False, "error": f"{cn} 数值无效"}
+                    setattr(cfg, key, fv)
+                    changed.append(f"{cn}→{fv}s")
+            if "preferred_hwnd" in payload:
+                ph = payload["preferred_hwnd"]
+                if ph is None or ph == "" or ph == "auto":
+                    cfg.preferred_hwnd = None
+                    changed.append("窗口→自动")
+                else:
+                    try:
+                        cfg.preferred_hwnd = int(ph)
+                        changed.append(f"窗口→#{cfg.preferred_hwnd}")
+                    except (ValueError, TypeError):
+                        return {"ok": False, "error": "窗口 ID 无效"}
+
+            self.controller.driver.cloud_mode = cfg.cloud_mode
+            self.controller.driver.cloud_latency_ms = cfg.cloud_latency_ms
+            if changed:
+                cfg.save_user_config()
+            self.root.after(0, self._sync_tk_vars_from_cfg)
+            summary = "、".join(changed) if changed else "无变更"
+            if changed:
+                ui_log(f"更新配置：{summary}", "ok")
+            return {"ok": True, "message": f"已保存：{summary}"}
+
+        if action in ("tap_screen", "click_region"):
+            perms = get_permission_status()
+            if IS_MACOS and not perms.get("accessibility", False):
+                return {"ok": False, "error": "Mac 尚未授予「辅助功能」权限，无法发送点击"}
+            win = self.controller.driver.find_zzz_window(preferred_hwnd=self.bot_cfg.preferred_hwnd)
+            if win is None:
+                return {"ok": False, "error": "未检测到「云·绝区零」可见窗口"}
+
+            allowed_regions = {
+                "match_ready_btn": ("匹配", False),
+                "match_confirm_ready_btn": ("准备", True),
+                "confirm_bid_btn": ("确认出价/继续", False),
+                "bid_min_btn": ("最低出价", True),
+                "bid_plus_small_btn": ("+小步加价", False),
+                "bid_plus_big_btn": ("+大步加价", False),
+                "bid_minus_btn": ("-减价", False),
+                "early_auction_btn": ("提前竞拍", False),
+                "settlement_next_btn": ("结算下一步", True),
+                "settlement_skip_hint": ("跳过结算动画", False),
+                "warehouse_next_btn": ("仓库下一步", True),
+                "bid_alert_confirm_btn": ("提示弹窗确定", True),
+                "reward_modal_confirm_btn": ("奖励弹窗确认", True),
+                "lobby_task_btn": ("打开拍卖任务", True),
+                "task_modal_claim_all": ("任务一键领取", False),
+                "task_modal_close_btn": ("关闭任务清单", True),
+                "lobby_public_btn": ("大众场", True),
+                "lobby_rising_btn": ("新贵场", True),
+                "lobby_high_btn": ("富豪场", True),
+                "clue_btn_1": ("线索按钮1", False),
+                "clue_btn_2": ("线索按钮2", False),
+                "clue_btn_3": ("线索按钮3", False),
+            }
+
+            if action == "click_region":
+                rk = str(payload.get("region") or "").strip()
+                if rk not in allowed_regions or rk not in self.calibration.regions:
+                    return {"ok": False, "error": f"不支持的快捷按键: {rk}"}
+                label, default_idem = allowed_regions[rk]
+                nx, ny = self.calibration.center_norm(rk)
+                idem = bool(payload.get("idempotent", default_idem))
+            else:
+                try:
+                    nx = float(payload.get("nx"))
+                    ny = float(payload.get("ny"))
+                except (ValueError, TypeError):
+                    return {"ok": False, "error": "坐标 nx/ny 无效"}
+                if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+                    return {"ok": False, "error": "坐标超出 [0, 1] 范围"}
+                idem = bool(payload.get("double_tap", False))
+                label = f"点屏 ({nx*100:.1f}%, {ny*100:.1f}%)"
+
+            if not self._lan_click_lock.acquire(blocking=False):
+                return {"ok": False, "error": "上一个远程点击仍在执行，请稍候"}
+
+            def _do_click() -> None:
+                try:
+                    self.controller.driver.click_cloud_button(win, nx, ny, idempotent=idem, gap_sec=0.22)
+                    diag = dict(self.controller.driver.last_click_diag or {})
+                    if diag.get("method") == "blocked_occluded":
+                        ui_log(f"点击「{label}」被 {diag.get('under_proc')} 遮挡已拦截", "warn")
+                    else:
+                        ui_log(f"已执行「{label}」({diag.get('target')})", "ok")
+                finally:
+                    self._lan_click_lock.release()
+
+            threading.Thread(target=_do_click, daemon=True).start()
+            return {"ok": True, "message": f"已发送：{label}", "nx": round(nx, 4), "ny": round(ny, 4)}
+
+        return {"ok": False, "error": f"未知指令: {action}"}
+
+    def _handle_lan_calc(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        room = str(payload.get("room") or self.bot_cfg.room)
+        if room not in ROOM_PROFILES:
+            room = "大众场"
+        bidder = str(payload.get("bidder") or self.bot_cfg.my_bidder)
+        if bidder not in BIDDER_PROFILES:
+            bidder = "通用"
+        risk_mode = str(payload.get("risk_mode") or self.bot_cfg.risk_mode)
+        if risk_mode not in ("conservative", "balanced", "aggressive"):
+            risk_mode = "balanced"
+        try:
+            curr_bid = max(0, int(round(float(str(payload.get("current_bid") or 0).replace(",", "")))))
+            bids_used = max(0, min(5, int(payload.get("bids_used") or 0)))
+            secs = max(1.0, min(120.0, float(payload.get("seconds_left") or 12.0)))
+            balance = max(0, int(round(float(payload.get("balance") or self.controller._latest_balance or 2_000_000))))
+        except (ValueError, TypeError):
+            return {"ok": False, "error": "出价/倒计时/余额参数无效"}
+
+        clues: List[Clue] = []
+        unparsed: List[str] = []
+        for ln in str(payload.get("clues_text") or "").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            cl = parse_clue_text(ln, source="manual")
+            if cl:
+                clues.append(cl)
+            else:
+                unparsed.append(ln)
+
+        ui_lo, ui_hi = None, None
+        ui_txt = str(payload.get("ui_range") or "").strip()
+        if ui_txt:
+            cl_ui = parse_clue_text("估值 " + ui_txt, source="ui")
+            if cl_ui:
+                ui_lo, ui_hi = cl_ui.value, cl_ui.value_max
+
+        items: List[BoardItem] = []
+        for sid, ln in enumerate(str(payload.get("items_text") or "").splitlines(), start=1):
+            parts = ln.strip().split()
+            if not parts:
+                continue
+            shp = parts[0] if "x" in parts[0].lower() else None
+            rar = next((p.upper() for p in parts if p.upper() in RARITIES), None)
+            cat = next((p for p in parts if p in CATEGORIES), None)
+            if shp or rar or cat:
+                items.append(BoardItem(slot_id=sid, shape=shp.lower() if shp else None, rarity=rar, category=cat))
+
+        bottom_row = None
+        br_raw = str(payload.get("bottom_row") or "").strip()
+        if br_raw.isdigit():
+            bottom_row = max(1, min(10, int(br_raw)))
+
+        st = BoardState(
+            room=room,
+            round_num=4,
+            my_bidder=bidder,
+            items=items,
+            clues=clues,
+            ui_min_value=ui_lo,
+            ui_max_value=ui_hi,
+            bottom_most_row_exclusive=bottom_row,
+            board_fully_segmented=False,
+        )
+        val = self.manual_val_engine.evaluate(st)
+        ctx = AuctionContext(
+            current_highest_bid=curr_bid,
+            am_i_highest_bidder=False,
+            my_balance=balance,
+            my_bids_used=bids_used,
+            sunk_cost=0,
+            seconds_left=secs,
+            risk_mode=risk_mode,
+        )
+        dec = self.manual_bid_engine.decide_final_bid(val, st, ctx)
+        lbl = ACTION_LABELS.get(dec.action, (dec.action, "", ""))[0]
+        return {
+            "ok": True,
+            "room": room,
+            "parsed_clues": [c.raw_text for c in clues],
+            "unparsed_clues": unparsed,
+            "valuation": {
+                "v_mean": round(val.v_mean),
+                "v_median": round(val.v_median),
+                "v_std": round(val.v_std),
+                "v_min": round(val.v_min),
+                "v_max": round(val.v_max),
+                "p10": round(val.quantiles.get("p10", val.v_min)),
+                "p25": round(val.quantiles.get("p25", val.v_mean)),
+                "p75": round(val.quantiles.get("p75", val.v_mean)),
+                "p90": round(val.quantiles.get("p90", val.v_max)),
+                "estimated_tiles": [int(val.estimated_tiles[0]), int(val.estimated_tiles[1])],
+                "uncertainty": round(float(val.uncertainty_ratio), 4),
+                "god_clue": bool(val.god_clue_active),
+                "prob_jackpot_4m": round(float(val.prob_jackpot_4m), 4),
+                "prob_z_assassin": round(float(val.prob_z_assassin), 4),
+                "notes": list(val.notes or []),
+                "histogram": self._build_val_histogram(val, n_bins=28),
+            },
+            "decision": {
+                "action": dec.action,
+                "label": lbl,
+                "recommended_bid": int(dec.recommended_bid),
+                "max_optimal_bid": int(dec.max_optimal_bid),
+                "expected_win_profit": round(float(dec.expected_win_profit)),
+                "expected_fold_refund": round(float(dec.expected_fold_refund)),
+                "win_profit_prob": round(float(dec.win_profit_prob), 4),
+                "reason": dec.reason,
+                "warnings": list(dec.warnings or []),
+            },
         }
 
     def _refresh_match_history_views(self) -> None:
@@ -1436,7 +2725,10 @@ class AuctionHUDApp:
             elif (not won) and prof > 0:
                 outcome, tag = "💰 弃标吃返还", "refund_pos"
             elif (not won) and prof < 0:
-                outcome, tag = "➖ 弃标(线索费)", "loss"
+                rm_ef = int(ROOM_PROFILES.get(room, ROOM_PROFILES["大众场"]).entry_fee)
+                cl_c = max(0, int(r.get("sunk_cost") or 0) - rm_ef)
+                lbl = "➖ 弃标(入场费)" if (rm_ef > 0 and cl_c == 0 and abs(prof) <= rm_ef) else ("➖ 弃标(入场+线索)" if rm_ef > 0 else "➖ 弃标(线索费)")
+                outcome, tag = lbl, "loss"
             else:
                 outcome, tag = "➖ 弃标平局", "flat"
 
