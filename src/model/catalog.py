@@ -25,20 +25,25 @@ CATEGORIES: Tuple[str, ...] = (
 CATEGORY_ALIASES: Dict[str, str] = {
     "音像文件": "音像文件",
     "音衡文件": "音像文件",
+    "音象文件": "音像文件",
     "音像": "音像文件",
     "影音": "音像文件",
     "audio-visual": "音像文件",
     "audio-visual files": "音像文件",
     "收藏纪念": "收藏纪念",
+    "收藏记念": "收藏纪念",
     "收藏": "收藏纪念",
     "纪念": "收藏纪念",
     "collectibles": "收藏纪念",
     "战术装备": "战术装备",
+    "战术装各": "战术装备",
     "战术": "战术装备",
     "装备": "战术装备",
     "tactical": "战术装备",
     "tactical equipment": "战术装备",
     "珠宝饰品": "珠宝饰品",
+    "殊宝饰品": "珠宝饰品",
+    "殊宝": "珠宝饰品",
     "珠宝": "珠宝饰品",
     "饰品": "珠宝饰品",
     "jewelry": "珠宝饰品",
@@ -50,6 +55,7 @@ CATEGORY_ALIASES: Dict[str, str] = {
     "clothing": "日用服饰",
     "clothing & daily goods": "日用服饰",
     "工业物资": "工业物资",
+    "工业物贫": "工业物资",
     "工业": "工业物资",
     "industrial": "工业物资",
     "industrial supplies": "工业物资",
@@ -369,25 +375,104 @@ class CatalogDB:
             return np.ones(len(candidates), dtype=np.float64) / max(1, len(candidates))
         return w / s
 
+    @staticmethod
+    def _extract_sprite_features(
+        rgb: np.ndarray,
+        is_catalog_icon: bool = False,
+        cell_px: float = 0.0,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Crop the centered foreground sprite (invariant to non-square 1x2/2x1/3x2/4x3 board slots,
+        vertical gradient backdrops, outer neon rims, and bottom-right catalog rarity badges),
+        pad aspect-preserving into a 36x36 square, and return normalized (rgb_vec, sobel_edge_vec).
+        """
+        h, w = rgb.shape[:2]
+        if is_catalog_icon:
+            my, mx = max(3, int(round(h * 0.11))), max(3, int(round(w * 0.11)))
+        else:
+            cp = cell_px if cell_px > 0.0 else float(min(h, w))
+            pad = max(4, int(round(cp * 0.14)))
+            my, mx = min(h // 4, pad), min(w // 4, pad)
+        inner = rgb[my : max(my + 6, h - my), mx : max(mx + 6, w - mx)].astype(np.float32)
+        ih, iw = inner.shape[:2]
+        cs_y = max(3, int(round(min(ih, iw) * 0.12)))
+        cs_x = max(3, int(round(min(ih, iw) * 0.14)))
+        bg_top = np.median(
+            np.concatenate([inner[:cs_y, :cs_x].reshape(-1, 3), inner[:cs_y, -cs_x:].reshape(-1, 3)], axis=0),
+            axis=0,
+        )
+        if is_catalog_icon:
+            bg_bot = np.median(inner[-cs_y:, :cs_x].reshape(-1, 3), axis=0)
+        else:
+            bg_bot = np.median(
+                np.concatenate([inner[-cs_y:, :cs_x].reshape(-1, 3), inner[-cs_y:, -cs_x:].reshape(-1, 3)], axis=0),
+                axis=0,
+            )
+        t_row = np.linspace(0.0, 1.0, ih, dtype=np.float32)[:, None, None]
+        bg_grad = np.broadcast_to(
+            bg_top[None, None, :] * (1.0 - t_row) + bg_bot[None, None, :] * t_row,
+            (ih, iw, 3),
+        ).copy()
+        bg_med = 0.5 * (bg_top + bg_bot)
+
+        diff = np.linalg.norm(inner - bg_grad, axis=2)
+        lum = inner.mean(axis=2)
+        fg = (diff > 45.0) | (lum < 40.0)
+        if is_catalog_icon:
+            inner = inner.copy()
+            yy, xx = np.ogrid[:ih, :iw]
+            badge_m = ((yy - ih * 0.87) ** 2 + (xx - iw * 0.87) ** 2) <= ((min(ih, iw) * 0.27) ** 2)
+            fg[badge_m] = False
+            inner[badge_m] = bg_grad[badge_m]
+
+        ys, xs = np.where(fg)
+        if len(xs) >= 16:
+            y0, y1 = max(0, int(ys.min()) - 1), min(ih, int(ys.max()) + 2)
+            x0, x1 = max(0, int(xs.min()) - 1), min(iw, int(xs.max()) + 2)
+            crop = inner[y0:y1, x0:x1]
+        else:
+            crop = inner
+
+        ch_s, cw_s = crop.shape[:2]
+        side = max(ch_s, cw_s)
+        sq = np.empty((side, side, 3), dtype=np.float32)
+        sq[:, :] = bg_med
+        py, px = (side - ch_s) // 2, (side - cw_s) // 2
+        sq[py : py + ch_s, px : px + cw_s] = crop
+
+        sq36 = np.array(
+            Image.fromarray(np.clip(sq, 0, 255).astype(np.uint8)).resize((36, 36), Image.BILINEAR),
+            dtype=np.float32,
+        )
+        rv = sq36.reshape(-1)
+        rv = (rv - rv.mean()) / (rv.std() + 1e-5)
+
+        # Pure-numpy 3x3 Sobel gradient magnitude (zero extra cv2 dependency in model layer)
+        gp = np.pad(sq36[:, :, 0] * 0.299 + sq36[:, :, 1] * 0.587 + sq36[:, :, 2] * 0.114, 1, mode="edge")
+        gx = (gp[:-2, 2:] + 2.0 * gp[1:-1, 2:] + gp[2:, 2:]) - (gp[:-2, :-2] + 2.0 * gp[1:-1, :-2] + gp[2:, :-2])
+        gy = (gp[2:, :-2] + 2.0 * gp[2:, 1:-1] + gp[2:, 2:]) - (gp[:-2, :-2] + 2.0 * gp[:-2, 1:-1] + gp[:-2, 2:])
+        ev = np.sqrt(gx * gx + gy * gy).reshape(-1)
+        ev = (ev - ev.mean()) / (ev.std() + 1e-5)
+        return rv, ev
+
     def load_icon_index(self) -> None:
-        """Load 32x32 normalized RGB vectors for all 341 item icons for fast visual matching."""
+        """Load 36x36 sprite-cropped RGB + Sobel-edge NCC index for all 341 item icons."""
         if self._icon_matrix is not None:
             return
-        vecs = []
+        rgb_vecs = []
+        edge_vecs = []
         ids = []
         for it in self.items:
             p = os.path.join(self.icons_dir, it.icon_file)
             if not os.path.exists(p):
                 continue
-            im = Image.open(p).convert("RGB")
-            # Crop central 75% to ignore border frame/badge differences on board
-            w, h = im.size
-            crop = im.crop((int(w * 0.12), int(h * 0.12), int(w * 0.88), int(h * 0.82)))
-            arr = np.array(crop.resize((32, 32), Image.BILINEAR), dtype=np.float32).reshape(-1)
-            arr = (arr - arr.mean()) / (arr.std() + 1e-5)
-            vecs.append(arr)
+            arr = np.array(Image.open(p).convert("RGB"))
+            rv, ev = self._extract_sprite_features(arr, is_catalog_icon=True)
+            rgb_vecs.append(rv)
+            edge_vecs.append(ev)
             ids.append(it.id)
-        self._icon_matrix = np.vstack(vecs) if vecs else np.zeros((0, 32 * 32 * 3), dtype=np.float32)
+        self._icon_matrix = np.vstack(rgb_vecs) if rgb_vecs else np.zeros((0, 36 * 36 * 3), dtype=np.float32)
+        self._icon_edge_matrix = np.vstack(edge_vecs) if edge_vecs else np.zeros((0, 36 * 36), dtype=np.float32)
         self._icon_ids = ids
 
     def match_icon(
@@ -397,15 +482,16 @@ class CatalogDB:
         shape: Optional[str] = None,
         category: Optional[str] = None,
         top_k: int = 3,
+        cell_px: float = 0.0,
     ) -> List[Tuple[CatalogItem, float]]:
-        """Match a cropped board item icon against the 341 catalog templates via NCC."""
+        """Match a cropped board full-art item patch against the 341 catalog templates via sprite-bbox RGB+Edge NCC."""
         self.load_icon_index()
         if self._icon_matrix is None or len(self._icon_ids) == 0:
             return []
-        im = Image.fromarray(rgb_patch.astype(np.uint8)).convert("RGB")
-        arr = np.array(im.resize((32, 32), Image.BILINEAR), dtype=np.float32).reshape(-1)
-        arr = (arr - arr.mean()) / (arr.std() + 1e-5)
-        scores = (self._icon_matrix @ arr) / len(arr)
+        rv, ev = self._extract_sprite_features(rgb_patch, is_catalog_icon=False, cell_px=cell_px)
+        s_rgb = (self._icon_matrix @ rv) / len(rv)
+        s_edg = (self._icon_edge_matrix @ ev) / len(ev)
+        scores = 0.60 * s_rgb + 0.40 * s_edg
 
         allowed = {
             it.id

@@ -22,7 +22,14 @@ from PIL import Image
 
 from ..model.catalog import CatalogDB
 from ..model.clue_strategy import ClueCandidate
-from ..model.clues import Clue, ClueType, classify_clue_question, is_avg_value_per_tile_text, parse_clue_text
+from ..model.clues import (
+    Clue,
+    ClueType,
+    classify_clue_question,
+    is_avg_value_per_tile_text,
+    normalize_clue_ocr_text,
+    parse_clue_text,
+)
 from ..model.valuation import BoardItem
 from .calibration import CalibrationConfig
 from .win32_driver import WindowInfo
@@ -145,18 +152,20 @@ class ScreenVision:
         patch: np.ndarray,
         rarity: Optional[str],
         shape: Optional[str],
+        cell_px: float = 0.0,
     ) -> Tuple[Optional[str], Optional[int]]:
         """
-        Classify the centered vector category icon (or full-art S/Z item sprite) inside a board tile patch.
-        Returns (category_or_None, exact_item_id_or_None). Takes <0.15ms per item!
+        Classify the centered vector category icon (or full-art Z/S/A item sprite) inside a board tile patch.
+        Uses per-cell 15% inset so bright white/neon outer borders on 1x1 / grey silhouettes never pollute the mask!
+        Returns (category_or_None, exact_item_id_or_None).
         """
         ph, pw, _ = patch.shape
         if ph < 18 or pw < 18:
             return None, None
-        inner = patch[
-            int(ph * 0.12) : max(int(ph * 0.12) + 4, int(ph * 0.88)),
-            int(pw * 0.12) : max(int(pw * 0.12) + 4, int(pw * 0.88)),
-        ]
+        cp = cell_px if cell_px > 0.0 else float(min(ph, pw))
+        pad_y = min(ph // 4, max(4, int(round(cp * 0.15))))
+        pad_x = min(pw // 4, max(4, int(round(cp * 0.15))))
+        inner = patch[pad_y : max(pad_y + 4, ph - pad_y), pad_x : max(pad_x + 4, pw - pad_x)]
         bg = np.median(inner.reshape(-1, 3), axis=0)
         lum = inner.mean(axis=2)
         bg_lum = float(bg.mean())
@@ -165,7 +174,7 @@ class ScreenVision:
 
         # 1. Try monochrome white/light vector category icon template match
         tpls = self._get_cat_icon_templates()
-        mask = (diff > 32.0) & (lum > bg_lum + 15.0) & (sat < 55.0)
+        mask = (diff > 28.0) & (lum > bg_lum + 14.0) & (sat < 55.0)
         ys, xs = np.where(mask)
         if tpls and len(xs) >= 12:
             y0, y1i = int(ys.min()), int(ys.max()) + 1
@@ -190,22 +199,37 @@ class ScreenVision:
                     best_k, best_sc = scored[0]
                     second_sc = scored[1][1] if len(scored) > 1 else 0.0
                     if best_sc >= 0.72 and (best_sc - second_sc) >= 0.14:
-                        return (None if best_k == "UNKNOWN_CUBE" else best_k), None
+                        # 3D cube icon verified 25/25 on live boards & warehouse badges = 工业物资!
+                        cat_out = "工业物资" if best_k == "UNKNOWN_CUBE" else best_k
+                        # Universal catalog consistency guard: never emit an impossible (category, rarity, shape)!
+                        if rarity is not None or shape is not None:
+                            valid = self.catalog.filter_items(
+                                categories=[cat_out],
+                                rarities=[rarity] if rarity else None,
+                                shapes=[shape] if shape else None,
+                            )
+                            if not valid:
+                                return None, None
+                        return cat_out, None
 
-        # 2. If high-rarity S/Z item shows a full-art sprite (NOT a monochrome vector icon), try exact icon lookup!
-        if rarity in ("S", "Z") and shape is not None:
-            fg_mask = diff > 45.0
+        # 2. If Z/S/A item shows a full-art sprite (NOT a monochrome vector icon), run sprite-cropped icon lookup!
+        if rarity in ("Z", "S", "A") and shape is not None:
+            fg_mask = (diff > 45.0) | (lum < 40.0)
             non_bg_frac = float(fg_mask.mean())
-            if non_bg_frac >= 0.16:
+            if non_bg_frac >= 0.12:
                 fg_sat_p75 = float(np.percentile(sat[fg_mask], 75))
                 fg_dark_frac = float((lum[fg_mask] < 55.0).mean())
                 if fg_sat_p75 >= 48.0 or fg_dark_frac >= 0.08:
                     try:
-                        matches = self.catalog.match_icon(patch, rarity=rarity, shape=shape, top_k=2)
+                        matches = self.catalog.match_icon(
+                            patch, rarity=rarity, shape=shape, top_k=2, cell_px=cp,
+                        )
                         if matches:
                             top_item, top_sc = matches[0]
                             sec_sc = matches[1][1] if len(matches) > 1 else 0.0
-                            if top_sc >= 0.52 and (top_sc - sec_sc) >= 0.05:
+                            min_sc = 0.54 if rarity in ("Z", "S") else 0.62
+                            min_gap = 0.06 if rarity in ("Z", "S") else 0.08
+                            if top_sc >= min_sc and (top_sc - sec_sc) >= min_gap:
                                 return top_item.category, top_item.id
                     except Exception:
                         pass
@@ -594,13 +618,39 @@ class ScreenVision:
             return float(min(nums[0], nums[1])), float(max(nums[0], nums[1]))
         return None, None
 
+    def _ocr_clue_card_text(self, img: Image.Image, region_key: str) -> str:
+        """Read a clue text line and auto-append wrapped line 2 only when line 1 looks truncated (>=17 chars)."""
+        line1 = normalize_clue_ocr_text(self.ocr_line(img, region_key))
+        if not line1:
+            return ""
+        if len(line1) >= 17 and not line1.endswith(("。", "？", "?", "！", "!")) and region_key in self.config.regions:
+            rx1, ry1, rx2, ry2 = self.config.regions[region_key]
+            lh = ry2 - ry1
+            px1, py1 = int(rx1 * img.width), int(min(0.98, ry2 - lh * 0.08) * img.height)
+            px2, py2 = int(rx2 * img.width), int(min(0.99, ry2 + lh * 0.92) * img.height)
+            if px2 - px1 >= 24 and py2 - py1 >= 10:
+                crop2 = np.array(img.crop((px1, py1, px2, py2)))
+                # Only spend ~35ms OCR on line 2 if there are actually bright text pixels in it!
+                if float((crop2.mean(axis=2) > 145).mean()) >= 0.015:
+                    try:
+                        res2, _ = self._get_ocr()(crop2, use_det=False, use_cls=False, use_rec=True)
+                        if res2:
+                            first2 = res2[0]
+                            t2 = str(first2[0]).strip() if isinstance(first2, (list, tuple)) and first2 else str(first2).strip()
+                            t2 = normalize_clue_ocr_text(t2)
+                            if t2 and len(t2) >= 2:
+                                return line1 + t2
+                    except Exception:
+                        pass
+        return line1
+
     def parse_clue_cards(self, img: Image.Image, check_lead_badges: bool = False) -> Tuple[List[ClueCandidate], Optional[int]]:
-        """Read all 3 right-side clue cards using fast 40ms rec-only calls (total ~240ms)."""
+        """Read all 3 right-side clue cards using fast 40ms rec-only calls (auto-reads line 2 if wrapped)."""
         cands: List[ClueCandidate] = []
         leading_idx: Optional[int] = None
 
         for idx in range(3):
-            text = self.ocr_line(img, f"clue_card_{idx + 1}")
+            text = self._ocr_clue_card_text(img, f"clue_card_{idx + 1}")
             price_txt = self.ocr_line(img, f"clue_price_{idx + 1}")
             btn_txt = self.ocr_line(img, f"clue_btn_{idx + 1}")
             if not text:
@@ -931,7 +981,7 @@ class ScreenVision:
 
             rarity_out: Optional[str] = None if st == "D" else st
             shp: Optional[str] = None if is_dashed else f"{w}x{h}"
-            cat_hint, exact_id = self._classify_item_patch(patch, rarity_out, shp)
+            cat_hint, exact_id = self._classify_item_patch(patch, rarity_out, shp, cell_px=min(ch, cw))
             items.append(
                 BoardItem(
                     slot_id=sid,
@@ -1088,14 +1138,14 @@ class ScreenVision:
                     obs.parsed_clues.append(cl)
             if obs.personal_bought_this_round:
                 for idx in range(3):
-                    raw_t = self.ocr_line(img, f"clue_card_{idx + 1}")
+                    raw_t = self._ocr_clue_card_text(img, f"clue_card_{idx + 1}")
                     if raw_t and raw_t not in seen_card_txt:
                         cl = parse_clue_text(raw_t, source="personal")
                         if cl:
                             obs.parsed_clues.append(cl)
 
         elif obs.phase == GamePhase.PUBLIC_CLUE:
-            pub_line = self.ocr_line(img, "clue_log_panel")
+            pub_line = self._ocr_clue_card_text(img, "clue_log_panel")
             obs.raw_ocr_lines["clue_log_panel"] = [pub_line]
             cl = parse_clue_text(pub_line, source="public")
             if cl:
@@ -1112,7 +1162,7 @@ class ScreenVision:
             # When auction timer expires and won clue flips in-place (price disappears), still capture answer!
             if obs.seconds_left <= 2.0 and len(obs.clue_candidates) < 3:
                 for idx in range(3):
-                    raw_t = self.ocr_line(img, f"clue_card_{idx + 1}")
+                    raw_t = self._ocr_clue_card_text(img, f"clue_card_{idx + 1}")
                     if raw_t and raw_t not in seen_rare_txt:
                         cl = parse_clue_text(raw_t, source="rare")
                         if cl:

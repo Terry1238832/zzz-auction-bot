@@ -94,9 +94,43 @@ def _detect_category(text: str) -> Optional[str]:
     return None
 
 
+def normalize_clue_ocr_text(text: str) -> str:
+    """
+    Clean common CloudGame/RapidOCR artifacts on ZZZ clue cards:
+      - Trailing card-edge ornament noise ('  血', '  —', '  一', '  二', '  -')
+      - Stylized font typos ('乙级' -> 'Z级', '减品'/'善品'/'藏晶' -> '藏品', '轮廊'/'轮那' -> '轮廓')
+    """
+    s = (text or "").strip()
+    if not s:
+        return ""
+    # Strip trailing isolated UI border glyphs after punctuation or spaces
+    s = re.sub(r"(?:(?<=[。？?！!])|\s+)[一二三—\-–_血|｜]+$", "", s).strip()
+    s = re.sub(r"([？?])\s*[？?]+", "？", s)
+    # RapidOCR reads ZZZ's stylized 'Z' as Chinese '乙' (e.g. '所有乙级藏品的总数量为2件')!
+    s = re.sub(r"乙\s*(?:级|极|品)", "Z级", s)
+    s = re.sub(r"(最高品质为)\s*乙", r"\1Z", s)
+    for bad, good in (
+        ("减品", "藏品"),
+        ("善品", "藏品"),
+        ("藏晶", "藏品"),
+        ("轮廊", "轮廓"),
+        ("轮那", "轮廓"),
+        ("殊宝", "珠宝"),
+        ("量高品展", "最高品质"),
+        ("能利", "轮廓"),
+        ("服饰目用", "服饰日用"),
+        ("音衡文件", "音像文件"),
+        ("音象文件", "音像文件"),
+    ):
+        if bad in s:
+            s = s.replace(bad, good)
+    return s
+
+
 def _detect_rarity(text: str) -> Optional[str]:
+    norm = normalize_clue_ocr_text(text)
     # Look for explicit Z/S/A/B/C rank markers (also tolerate RapidOCR '极' typo for '级')
-    m = re.search(r"(?<![A-Za-z])([ZSABC])\s*(?:级|极|品|品质|阶|-?rank|rank)?(?![A-Za-z])", text, re.IGNORECASE)
+    m = re.search(r"(?<![A-Za-z])([ZSABC])\s*(?:级|极|品|品质|阶|-?rank|rank)?(?![A-Za-z])", norm, re.IGNORECASE)
     if m:
         return m.group(1).upper()
     return None
@@ -129,7 +163,7 @@ def classify_clue_question(text: str) -> tuple[Optional[ClueType], Optional[str]
     Classify an unrevealed clue card / question template (containing '?'/'？' instead of numbers)
     into (clue_type_hint, category_hint, rarity_hint) for ClueStrategyEngine VoI ranking.
     """
-    clean = text.strip()
+    clean = normalize_clue_ocr_text(text)
     if not clean:
         return None, None, None
     low = clean.lower()
@@ -180,7 +214,7 @@ def parse_clue_text(text: str, source: str = "ocr") -> Optional[Clue]:
     Strictly rejects visual-reveal notices ('随机显示1件最高价值藏品的品类。') and unrevealed '?' questions
     so they can NEVER corrupt Bayesian valuation with bogus numeric constraints like MAX_ITEM_VALUE=1!
     """
-    clean = text.strip()
+    clean = normalize_clue_ocr_text(text)
     if not clean:
         return None
     low = clean.lower()

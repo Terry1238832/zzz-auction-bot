@@ -303,3 +303,40 @@ def test_god_clue_per_tile_junjia_and_fuhao_rare_bid(catalog: CatalogDB):
     ]
     dec = cs.decide_rare_clue_auction(cands, st, val, available_balance=15_000_000, seconds_left=12.0, clue_spent_so_far=0)
     assert dec.action == "BID" and dec.target_index == 1 and dec.max_bid >= 150_000, f"Unexpected rare dec: {dec}"
+
+    # Cheap 5-item full-info personal reveal (6,000 in 富豪场) MUST be bought in ALL rounds R1..R4!
+    c5 = ClueCandidate(0, "随机显示5件藏品的完整信息。", 6_000)
+    for rn in (1, 2, 3, 4):
+        st_r = BoardState(room="富豪场", round_num=rn)
+        vr5, _ = cs.classify_candidate_power(c5, st_r, val)
+        assert vr5 >= 0.60, f"5-item full info should score >= 0.60, got {vr5}"
+        dp = cs.choose_personal_clue([c5], st_r, val, available_balance=15_000_000, clue_spent_so_far=30_000)
+        assert dp.action == "BUY" and dp.target_index == 0, f"R{rn} skipped 6k 5-item full info: {dp}"
+
+
+def test_ocr_typos_yi_as_z_and_clue_rule_ordering(catalog: CatalogDB):
+    # RapidOCR reads stylized 'Z' as '乙' and appends card-edge garbage ('血', '—', '一')
+    ct_z, _, rar_z = classify_clue_question("所有乙级藏品的总占格数为?格。  —")
+    assert ct_z == ClueType.RARITY_TILES and rar_z == "Z"
+    cl_z = parse_clue_text("所有乙级减品的总数量为2件。  血")
+    assert cl_z is not None and cl_z.clue_type == ClueType.RARITY_COUNT and cl_z.rarity == "Z" and cl_z.value == 2.0
+    cl_mz = parse_clue_text("本场藏品的最高品质为乙。")
+    assert cl_mz is not None and cl_mz.clue_type == ClueType.MAX_RARITY and cl_mz.rarity == "Z"
+
+    ev = ValuationEngine(catalog, n_particles=600, seed=3)
+    st = BoardState(room="富豪场", round_num=2)
+    val = ev.evaluate(st)
+    cs = ClueStrategyEngine()
+
+    def vr_of(text: str) -> float:
+        ct, cat, rar = classify_clue_question(text)
+        return cs.classify_candidate_power(ClueCandidate(0, text, 6000, clue_type_hint=ct, category_hint=cat, rarity_hint=rar), st, val)[0]
+
+    assert vr_of("所有乙级藏品的总占格数为?格。 —") >= 0.45
+    assert vr_of("显示所有乙级藏品的轮廓。") >= 0.55
+    assert vr_of("所有S级藏品的总价值为？") >= 0.48
+    assert vr_of("所有S级藏品的总占格数为?格。  血") >= 0.35
+    assert vr_of("服饰日用类藏品的平均单件价值为？") <= 0.10
+    assert vr_of("所有占格恰好为4格的藏品，其平均单件价值") <= 0.10
+    assert vr_of("随机显示1件最高品质藏品的轮廓。") <= 0.16
+    assert vr_of("随机显示1件占格最多藏品的品类。") <= 0.25

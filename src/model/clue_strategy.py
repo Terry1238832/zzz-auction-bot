@@ -6,11 +6,12 @@ to bid on, exact maximum bid, and whether to execute the 3-second Blitz Lockout)
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from .catalog import ROOM_PROFILES
-from .clues import ClueType, is_avg_value_per_tile_text
+from .clues import ClueType, is_avg_value_per_tile_text, normalize_clue_ocr_text
 from .valuation import BoardState, ValuationResult
 
 
@@ -51,20 +52,24 @@ class ClueStrategyEngine:
         Return (variance_reduction_fraction [0..0.95], tier_label).
         Grounded directly in the hidden mechanics + 341-item catalog analysis.
         """
-        txt = cand.title.lower()
+        title = normalize_clue_ocr_text(cand.title)
+        txt = title.lower()
         t = cand.clue_type_hint
+        has_rar = cand.rarity_hint is not None or bool(re.search(r"(?<![A-Za-z])[ZSABC]\s*级", title, re.IGNORECASE))
+        has_cat = cand.category_hint is not None or any(
+            k in title for k in ("音像文件", "收藏纪念", "战术装备", "珠宝饰品", "日用服饰", "服饰日用", "工业物资")
+        )
 
         # Tier S++: God-Tier Clue — Average value per occupied tile!
-        if t == ClueType.AVG_VALUE_PER_TILE or is_avg_value_per_tile_text(cand.title):
+        if t == ClueType.AVG_VALUE_PER_TILE or (is_avg_value_per_tile_text(title) and not has_rar and not has_cat):
             if val.god_clue_active:
                 return 0.02, "已拥有神级线索(重复)"
             return 0.88, "T0神级线索(单格均价)"
 
-        # Synergy check: if we ALREADY have AVG_VALUE_PER_TILE, TOTAL_TILES locks exact V!
+        # Synergy check: WHOLE-BOARD TOTAL_TILES only (NEVER swallow Z/S/A/B/C rarity or category tile clues!)
         if (
             t == ClueType.TOTAL_TILES
-            or any(k in cand.title for k in ("总占格", "共占", "总格数"))
-            or "total tiles" in txt
+            or (not has_rar and not has_cat and (any(k in title for k in ("总占格", "共占", "总格数")) or "total tiles" in txt))
         ):
             if val.god_clue_active:
                 t_min, t_max, _ = val.estimated_tiles
@@ -77,61 +82,87 @@ class ClueStrategyEngine:
         if val.god_clue_active and val.uncertainty_ratio < 0.065:
             return 0.04, "估值已高度收敛(省钱不买)"
 
-        # Tier S: Z-rank total value / avg / count, or 音像文件/收藏纪念 high-value clues
-        if cand.rarity_hint == "Z" or "Z级" in cand.title or "z级" in txt:
-            if any(k in cand.title for k in ("总价", "总价值", "平均", "均价")):
+        # Tier S: Z-rank clues (including OCR '乙级' already normalized -> 'Z级'!)
+        if cand.rarity_hint == "Z" or "Z级" in title or "z级" in txt:
+            if any(k in title for k in ("显示", "揭示", "轮廓", "外框")):
+                return 0.58, "T1核心(揭示全部Z级轮廓)"
+            if any(k in title for k in ("总价", "总价值", "平均", "均价")):
                 return 0.56, "T1核心(Z级价值)"
-            if any(k in cand.title for k in ("数量", "件", "个", "占格")) or t in (ClueType.RARITY_COUNT, ClueType.RARITY_TILES):
-                return 0.44, "T1核心(Z级数量)"
+            if any(k in title for k in ("占格", "格数")) or t == ClueType.RARITY_TILES:
+                return 0.48, "T1核心(Z级占格)"
+            if any(k in title for k in ("数量", "件", "个")) or t == ClueType.RARITY_COUNT:
+                return 0.46, "T1核心(Z级数量)"
 
-        if any(k in cand.title for k in ("音像文件", "收藏纪念", "audio-visual", "collectibles")):
-            if any(k in cand.title for k in ("总价", "总价值", "平均", "均价")):
+        if any(k in title for k in ("音像文件", "收藏纪念", "audio-visual", "collectibles")):
+            if any(k in title for k in ("总价", "总价值", "平均", "均价")):
                 return 0.52, "T1高价品类价值"
-            if any(k in cand.title for k in ("品质", "轮廓", "外框", "图案")):
+            if any(k in title for k in ("品质", "轮廓", "外框", "图案")):
                 return 0.42, "T1高价品类轮廓/品质"
             return 0.30, "T2高价品类数量"
 
+        # Tier C traps BEFORE generic '所有' catch-all!
+        if any(k in title for k in ("工业物资", "日用服饰", "服饰日用", "industrial", "clothing")):
+            return 0.08, "T4低价值品类(避坑)"
+        if any(k in title for k in ("C级", "B级")):
+            return 0.06, "T4垃圾品质线索(避坑)"
+        if any(k in title for k in ("恰好占", "占格恰好", "占据", "格的藏品", "exactly")) and re.search(r"[0-9]+\s*格", title):
+            return 0.09, "T4过度细分线索(避坑)"
+
         # Single-item tile-size trivia ("随机1件最高品质藏品的占格数为?格") is LOW value — catch before 最高品质!
-        if "随机" in cand.title and "占格" in cand.title and "最多" not in cand.title:
+        if "随机" in title and "占格" in title and "最多" not in title:
             return 0.08, "T4单件占格线索(避坑)"
 
-        # Tier A: Full-board quality/color/silhouette reveal or max item value / max rarity / multi-item reveals
-        if any(k in cand.title for k in ("最高价值", "最贵", "highest")) and "显示" not in cand.title:
-            return 0.44, "T1核心(最高价值锁定头奖)"
-        if "最高品质" in cand.title and "占格" not in cand.title and "随机" not in cand.title:
-            return 0.50, "T1核心(本场最高品质锁定上限)"
-        if "完整信息" in cand.title:
-            is_multi = any(d in cand.title for d in ("2件", "3件", "4件"))
-            return (0.48 if is_multi else 0.38), "T1随机揭示完整信息"
-        if "占格最多" in cand.title and any(k in cand.title for k in ("品质", "品类", "轮廓")):
-            return 0.42, "T1大件藏品品质/品类揭示"
-        if "随机显示" in cand.title and any(k in cand.title for k in ("品质", "轮廓", "品类")):
-            # Only multi-item RARITY (品质) reveals strongly narrow valuation; category-only / outline-only
-            # clues on 1-3 random items rarely move E[V] enough to pay 600-1000 coins in 大众场!
-            is_3plus = any(d in cand.title for d in ("3件", "4件", "5件", "6件"))
-            is_2 = "2件" in cand.title
-            has_dual = ("品质" in cand.title and ("品类" in cand.title or "轮廓" in cand.title))
-            if has_dual:
-                return (0.46 if is_3plus else (0.38 if is_2 else 0.28)), "T1随机揭示多维信息"
-            if "品质" in cand.title:
-                return (0.42 if is_3plus else (0.32 if is_2 else 0.20)), "T2随机揭示品质"
-            if "轮廓" in cand.title:
-                return (0.24 if is_3plus else (0.18 if is_2 else 0.12)), "T3随机揭示轮廓"
-            return (0.22 if is_3plus else (0.16 if is_2 else 0.10)), "T3随机揭示品类"
-        if any(k in cand.title for k in ("所有", "全部", "品质", "颜色", "轮廓", "外框")) and not any(
-            k in cand.title for k in ("工业物资", "日用服饰", "C级", "B级")
-        ):
-            return 0.36 + 0.04 * max(0, cand.star_grade - 3), "T2盘面轮廓/品质揭示"
-        if "S" in cand.title or cand.rarity_hint == "S":
-            return 0.34, "T2核心(S级信息)"
+        # S-rank clues BEFORE generic '所有' catch-all!
+        if cand.rarity_hint == "S" or "S级" in title or "s级" in txt:
+            if any(k in title for k in ("总价", "总价值", "平均", "均价")):
+                return 0.50, "T1核心(S级价值)"
+            if any(k in title for k in ("显示", "揭示", "轮廓", "外框")):
+                return 0.42, "T1核心(揭示全部S级轮廓)"
+            if any(k in title for k in ("数量", "件", "个")) or t == ClueType.RARITY_COUNT:
+                return 0.40, "T2核心(S级数量)"
+            if any(k in title for k in ("占格", "格数")) or t == ClueType.RARITY_TILES:
+                return 0.38, "T2核心(S级占格)"
 
-        # Tier C (Trap / Low-ROI clues explicitly warned about by community & catalog math!)
-        if any(k in cand.title for k in ("工业物资", "日用服饰", "industrial", "clothing")):
-            return 0.08, "T4低价值品类(避坑)"
-        if any(k in cand.title for k in ("恰好占", "占据", "格的藏品中", "exactly")):
-            return 0.09, "T4过度细分线索(避坑)"
-        if any(k in cand.title for k in ("C级", "B级")):
-            return 0.06, "T4垃圾品质线索(避坑)"
+        # Tier A: Full-board quality/color/silhouette reveal or max item value / max rarity / multi-item reveals
+        if any(k in title for k in ("最高价值", "最贵", "highest")) and "显示" not in title:
+            return 0.44, "T1核心(最高价值锁定头奖)"
+        if "最高品质" in title and "占格" not in title and "随机" not in title and "显示" not in title:
+            return 0.50, "T1核心(本场最高品质锁定上限)"
+        if "完整信息" in title:
+            m_cnt = re.search(r"([0-9]+)\s*(?:件|个)", title)
+            n_items = int(m_cnt.group(1)) if m_cnt else 1
+            if n_items >= 5:
+                return 0.64, f"T1超值揭示{n_items}件完整信息"
+            if n_items >= 3:
+                return 0.56, f"T1随机揭示{n_items}件完整信息"
+            if n_items == 2:
+                return 0.48, "T1随机揭示2件完整信息"
+            return 0.38, "T1随机揭示完整信息"
+        if "占格最多" in title and any(k in title for k in ("品质", "品类", "轮廓")):
+            if "品质" in title:
+                return 0.42, "T1大件藏品品质揭示"
+            return 0.22, "T3单件大件品类/轮廓"
+        if "随机选择" in title and "品类" in title:
+            return (0.46 if "2种" in title else 0.36), "T1随机全品类揭示"
+        if "随机显示" in title:
+            # Strip adjective '最高品质' so '随机显示1件最高品质藏品的轮廓' doesn't fake has_dual ('品质'+'轮廓')!
+            rev_body = title.replace("最高品质", "").replace("最低品质", "")
+            if any(k in rev_body for k in ("品质", "轮廓", "品类")):
+                m_cnt = re.search(r"([0-9]+)\s*(?:件|个)", title)
+                n_items = int(m_cnt.group(1)) if m_cnt else 1
+                is_5plus = n_items >= 5
+                is_3plus = n_items >= 3
+                is_2 = n_items == 2
+                has_dual = ("品质" in rev_body and ("品类" in rev_body or "轮廓" in rev_body))
+                if has_dual:
+                    return (0.52 if is_5plus else (0.46 if is_3plus else (0.38 if is_2 else 0.28))), "T1随机揭示多维信息"
+                if "品质" in rev_body:
+                    return (0.48 if is_5plus else (0.42 if is_3plus else (0.32 if is_2 else 0.20))), "T2随机揭示品质"
+                if "轮廓" in rev_body:
+                    return (0.28 if is_5plus else (0.24 if is_3plus else (0.18 if is_2 else 0.14))), "T3随机揭示轮廓"
+                return (0.26 if is_5plus else (0.22 if is_3plus else (0.16 if is_2 else 0.10))), "T3随机揭示品类"
+        if any(k in title for k in ("所有", "全部", "品质", "颜色", "轮廓", "外框")):
+            return 0.34 + 0.04 * max(0, cand.star_grade - 3), "T2盘面轮廓/品质揭示"
 
         # Generic fallback scaled by star grade
         base = {1: 0.10, 2: 0.16, 3: 0.24, 4: 0.34, 5: 0.46, 6: 0.62}.get(cand.star_grade, 0.22)
@@ -181,6 +212,7 @@ class ClueStrategyEngine:
         # (~2,950 in 大众场, ~28k in 新贵场, ~56k in 富豪场) so sunk costs don't bleed folds!
         ordinary_budget = int(profile.typical_value_mean * 0.011)
         cheap_threshold = int(profile.typical_value_mean * 0.0040)
+        r4_bargain_cap = int(profile.typical_value_mean * 0.0028)
         best_net = 0.0
         best_choice: Optional[Tuple[ClueCandidate, float, str]] = None
 
@@ -188,10 +220,11 @@ class ClueStrategyEngine:
             if cand.cost > available_balance * 0.15:
                 continue
             vr, label = self.classify_candidate_power(cand, state, val)
-            is_cheap_reveal = (cand.cost <= cheap_threshold and vr >= 0.40 and state.round_num <= 3)
-            if state.round_num >= 4 and vr < 0.75:
+            is_r4_bargain = (state.round_num >= 4 and cand.cost <= r4_bargain_cap and vr >= 0.44)
+            is_cheap_reveal = (cand.cost <= cheap_threshold and vr >= 0.40 and (state.round_num <= 3 or is_r4_bargain))
+            if state.round_num >= 4 and vr < 0.75 and not is_r4_bargain:
                 continue
-            if vr < 0.75 and (clue_spent_so_far + cand.cost) > ordinary_budget:
+            if vr < 0.75 and (clue_spent_so_far + cand.cost) > ordinary_budget and not (is_r4_bargain and vr >= 0.56):
                 continue
             voi = self.estimate_voi_coins(vr, val, state)
             if is_cheap_reveal:
@@ -253,7 +286,8 @@ class ClueStrategyEngine:
 
         for cand in candidates:
             vr, label = self.classify_candidate_power(cand, state, val)
-            if state.round_num >= 4 and vr < 0.75:
+            is_r4_bargain = (state.round_num >= 4 and cand.cost <= int(profile.typical_value_mean * 0.0028) and vr >= 0.48)
+            if state.round_num >= 4 and vr < 0.75 and not is_r4_bargain:
                 continue
             if vr < 0.75 and (clue_spent_so_far + cand.cost) > ordinary_budget:
                 continue

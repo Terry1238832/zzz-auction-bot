@@ -1152,6 +1152,11 @@ class AuctionBotController:
         elif obs.phase == GamePhase.PERSONAL_CLUE and val_res is not None:
             room_ef = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"]).entry_fee
             clue_spent_only = max(0, self.sunk_cost - room_ef)
+            # Prefer real wallet drop minus entry fee so refunded outbid rare-clue bids never eat clue budget!
+            if self._match_start_balance is not None and obs.my_balance is not None and self._match_start_balance >= obs.my_balance:
+                wallet_drop = max(0, (self._match_start_balance - obs.my_balance) - room_ef)
+                if wallet_drop <= clue_spent_only + 100_000:
+                    clue_spent_only = min(clue_spent_only, wallet_drop)
             if obs.clue_candidates:
                 clue_dec = self.clue_engine.choose_personal_clue(
                     obs.clue_candidates, state, val_res, balance, clue_spent_so_far=clue_spent_only
@@ -1172,19 +1177,25 @@ class AuctionBotController:
                     if obs.round_num not in self._personal_cost_counted_rounds:
                         self.sunk_cost += clue_dec.max_bid
                         self._personal_cost_counted_rounds.add(obs.round_num)
-                    # Wait for revealed answer text, capture any numeric clue we just paid for, then tap 「继续」!
-                    time.sleep(0.50)
+                    # Wait for revealed answer text (poll up to 2x for numeric '?' clues over CloudGame latency!)
+                    bought_title = next((c.title for c in obs.clue_candidates if c.index == clue_dec.target_index), "")
+                    expect_numeric = ("?" in bought_title or "？" in bought_title)
                     revealed_clue_txt = ""
                     try:
                         from ..model.clues import parse_clue_text
-                        after_img = self.vision.capture_window(win)
-                        card_after = self.vision.ocr_line(after_img, f"clue_card_{clue_dec.target_index + 1}")
-                        panel_after = self.vision.ocr_line(after_img, "clue_log_panel")
-                        for cand_txt in (card_after, panel_after):
-                            cl_rev = parse_clue_text(cand_txt, source="personal")
-                            if cl_rev:
-                                self.add_manual_clue(cl_rev)
-                                revealed_clue_txt = cl_rev.raw_text
+                        waits = (0.45, 0.35) if expect_numeric else (0.35,)
+                        for w_sec in waits:
+                            time.sleep(w_sec)
+                            after_img = self.vision.capture_window(win)
+                            card_after = self.vision._ocr_clue_card_text(after_img, f"clue_card_{clue_dec.target_index + 1}")
+                            panel_after = self.vision._ocr_clue_card_text(after_img, "clue_log_panel")
+                            for cand_txt in (card_after, panel_after):
+                                cl_rev = parse_clue_text(cand_txt, source="personal")
+                                if cl_rev:
+                                    self.add_manual_clue(cl_rev)
+                                    revealed_clue_txt = cl_rev.raw_text
+                            if revealed_clue_txt or not expect_numeric:
+                                break
                     except Exception:
                         pass
                     cx, cy = self.calibration.center_norm("confirm_bid_btn")
@@ -1256,6 +1267,10 @@ class AuctionBotController:
         elif obs.phase == GamePhase.RARE_CLUE_AUCTION and val_res is not None and obs.clue_candidates:
             room_ef = ROOM_PROFILES.get(self.cfg.room, ROOM_PROFILES["大众场"]).entry_fee
             clue_spent_only = max(0, self.sunk_cost - room_ef)
+            if self._match_start_balance is not None and obs.my_balance is not None and self._match_start_balance >= obs.my_balance:
+                wallet_drop = max(0, (self._match_start_balance - obs.my_balance) - room_ef)
+                if wallet_drop <= clue_spent_only + 100_000:
+                    clue_spent_only = min(clue_spent_only, wallet_drop)
             clue_dec = self.clue_engine.decide_rare_clue_auction(
                 obs.clue_candidates,
                 state,
