@@ -290,13 +290,30 @@ class RedCollectionDB:
         self._z45: List[Tuple[int, int, str, np.ndarray]] = []
         self._owned_refs: List[Tuple[str, np.ndarray]] = []
         self._missing_refs: List[Tuple[str, np.ndarray]] = []
+        self._slot_info: Dict[str, Dict[str, Any]] = {}
         self._diamond_tpl: Optional[np.ndarray] = None
         self.reload()
+
+    @staticmethod
+    def _is_auction_slot(s: Dict[str, Any]) -> bool:
+        return bool(s.get("in_auction", True))
+
+    def _sync_counts(self) -> None:
+        slots = self.data.get("slots") or []
+        auc = [s for s in slots if self._is_auction_slot(s)]
+        self.data["total_slots"] = len(slots)
+        self.data["owned_count"] = sum(1 for s in slots if s.get("owned"))
+        self.data["missing_count"] = sum(1 for s in slots if not s.get("owned"))
+        self.data["auction_slots_count"] = len(auc)
+        self.data["auction_owned_count"] = sum(1 for s in auc if s.get("owned"))
+        self.data["auction_missing_count"] = sum(1 for s in auc if not s.get("owned"))
+        self.data["excluded_non_auction_count"] = len(slots) - len(auc)
 
     def reload(self) -> None:
         self._z45.clear()
         self._owned_refs.clear()
         self._missing_refs.clear()
+        self._slot_info.clear()
         self._diamond_tpl = None
 
         dp = os.path.join(self.ref_dir, "badge_tab1_diamond.png")
@@ -321,15 +338,31 @@ class RedCollectionDB:
                 arr = np.array(Image.open(ip).convert("RGB"))
                 self._z45.append((int(it["id"]), int(it.get("price") or 1_500_000), str(it.get("category") or ""), _to48(arr)))
 
+        vcat = self.data.get("verified_catalog_tab1") or {}
+        vcat_by_slot: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+        for cid_s, info in vcat.items():
+            sl_k = info.get("slot")
+            if sl_k and str(cid_s).isdigit():
+                vcat_by_slot[str(sl_k)] = (int(cid_s), info)
+
         for s in self.data.get("slots") or []:
+            sl = str(s.get("slot") or "")
+            self._slot_info[sl] = dict(s)
+            if sl in vcat_by_slot:
+                cid_i, vinfo = vcat_by_slot[sl]
+                self._slot_info[sl].setdefault("name", vinfo.get("name") or "")
+                self._slot_info[sl]["catalog_id"] = cid_i
+            # Strictly match auction-droppable Tab-1 red items only (excludes non-auction exploration-only slots)
+            if not self._is_auction_slot(s):
+                continue
             fp = os.path.join(self.ref_dir, s["file"])
             if not os.path.exists(fp):
                 continue
             arr = np.array(Image.open(fp).convert("RGB"))
             if s.get("owned"):
-                self._owned_refs.append((s["slot"], _to48(arr)))
+                self._owned_refs.append((sl, _to48(arr)))
             else:
-                self._missing_refs.append((s["slot"], _to48(arr)))
+                self._missing_refs.append((sl, _to48(arr)))
 
     def classify_red_card(self, crop_rgb: np.ndarray) -> MatchVerdict:
         """Classify a full-color red (Z-rarity) card as missing / owned / non_tab1 / unknown."""
@@ -365,25 +398,49 @@ class RedCollectionDB:
                     est_price=price,
                 )
 
-        # 2. Match against 35 full-color owned Tab-1 collection reference tiles
+        # 2. Match against full-color owned auction-droppable Tab-1 reference tiles (includes r03_c5 / r03_c6!)
         best_own_sc, best_own_slot = (0.0, "")
         if self._owned_refs:
             best_own_sc, best_own_slot = max(
                 ((_slide_ncc_rgb(q48, o48), sl) for sl, o48 in self._owned_refs),
                 key=lambda x: x[0],
             )
-        if best_own_sc >= 0.64:
-            return MatchVerdict("owned", round(best_own_sc, 3), "owned_ref", f"已收录 {best_own_slot}", slot=best_own_slot)
+        if best_own_sc >= 0.62:
+            meta = self._slot_info.get(best_own_slot) or {}
+            nm = meta.get("name") or best_own_slot
+            cid_m = meta.get("catalog_id")
+            lbl = f"#{cid_m} {nm}" if cid_m else nm
+            return MatchVerdict(
+                "owned",
+                round(best_own_sc, 3),
+                "owned_ref",
+                f"已收录 {lbl}",
+                slot=best_own_slot,
+                catalog_id=cid_m,
+                est_price=meta.get("est_price"),
+            )
 
-        # 3. Match against 52 grayscale missing Tab-1 tiles (only when clearly not matching any owned tile!)
+        # 3. Match against grayscale missing auction-droppable Tab-1 tiles (only when clearly not matching any owned tile!)
         best_miss_sc, best_miss_slot = (0.0, "")
         if self._missing_refs:
             best_miss_sc, best_miss_slot = max(
                 ((_slide_ncc_gray(q48, m48), sl) for sl, m48 in self._missing_refs),
                 key=lambda x: x[0],
             )
-        if best_miss_sc >= 0.60 and best_own_sc < 0.54:
-            return MatchVerdict("missing", round(best_miss_sc, 3), "missing_ref", f"未收录珍品 {best_miss_slot}", slot=best_miss_slot)
+        if best_miss_sc >= 0.58 and best_own_sc < 0.54:
+            meta = self._slot_info.get(best_miss_slot) or {}
+            nm = meta.get("name") or best_miss_slot
+            cid_m = meta.get("catalog_id")
+            lbl = f"#{cid_m} {nm}" if cid_m else f"未收录珍品 {nm}"
+            return MatchVerdict(
+                "missing",
+                round(best_miss_sc, 3),
+                "missing_ref",
+                lbl,
+                slot=best_miss_slot,
+                catalog_id=cid_m,
+                est_price=meta.get("est_price"),
+            )
 
         return MatchVerdict("unknown", round(max(best_own_sc, best_miss_sc), 3), "none", f"待确认 (own={best_own_sc:.2f}, miss={best_miss_sc:.2f})")
 
@@ -470,9 +527,7 @@ class RedCollectionDB:
                         s["file"] = new_f
                     changed = True
         if changed:
-            slots = self.data.get("slots") or []
-            self.data["owned_count"] = sum(1 for s in slots if s.get("owned"))
-            self.data["missing_count"] = sum(1 for s in slots if not s.get("owned"))
+            self._sync_counts()
             self.data.setdefault("auto_collected_history", []).append({
                 "ts": now_ts,
                 "slot": slot,
@@ -502,9 +557,7 @@ class RedCollectionDB:
         for _cid, info in (self.data.get("verified_catalog_tab1") or {}).items():
             if info.get("slot") == slot:
                 info["owned"] = bool(owned)
-        slots = self.data.get("slots") or []
-        self.data["owned_count"] = sum(1 for s in slots if s.get("owned"))
-        self.data["missing_count"] = sum(1 for s in slots if not s.get("owned"))
+        self._sync_counts()
         self._persist()
         self.reload()
         return {"ok": True, "slot": slot, "owned": bool(owned), "summary": self.summary()}
@@ -652,9 +705,7 @@ class RedCollectionDB:
                 sl = info.get("slot")
                 if sl in slot_owned_map:
                     info["owned"] = slot_owned_map[sl]
-            slots_all = self.data.get("slots") or []
-            self.data["owned_count"] = sum(1 for x in slots_all if x.get("owned"))
-            self.data["missing_count"] = sum(1 for x in slots_all if not x.get("owned"))
+            self._sync_counts()
             self.data["last_import_ts"] = now_ts
             self._persist()
             self.reload()
@@ -662,9 +713,10 @@ class RedCollectionDB:
         matched_rows = sorted(best_by_row.keys())
         unseen_rows = [r for r in sorted(ref_rows.keys()) if r not in best_by_row]
         detected_total = detected_owned + detected_missing
+        summ_after = self.summary()
         msg = (
-            f"已识别 {len(images)} 张截图 · {len(matched_rows)}/11 行（{detected_total} 格："
-            f"已收录 {detected_owned} / 未收录 {detected_missing}）"
+            f"已识别 {len(images)} 张截图 · {len(matched_rows)}/11 行（{detected_total} 格）；"
+            f"拍卖可出红品：{summ_after['owned']}/{summ_after['total']}（还差 {summ_after['missing']} 件）"
         )
         if newly_owned or newly_missing:
             msg += f"；新增已收录 {len(newly_owned)} 件，改回未收录 {len(newly_missing)} 件"
@@ -697,18 +749,26 @@ class RedCollectionDB:
 
     def summary(self) -> Dict[str, Any]:
         hist = self.data.get("auto_collected_history") or []
+        slots = self.data.get("slots") or []
+        auc = [s for s in slots if self._is_auction_slot(s)]
+        auc_owned = sum(1 for s in auc if s.get("owned"))
         return {
-            "total": int(self.data.get("total_slots") or 0),
-            "owned": int(self.data.get("owned_count") or 0),
-            "missing": int(self.data.get("missing_count") or 0),
+            "total": len(auc),
+            "owned": auc_owned,
+            "missing": len(auc) - auc_owned,
+            "all_tab1_total": len(slots),
+            "all_tab1_owned": sum(1 for s in slots if s.get("owned")),
+            "excluded_non_auction": len(slots) - len(auc),
             "verified_catalog": len(self.data.get("verified_catalog_tab1") or {}),
+            "extra_auction": len(self.data.get("extra_auction_tab1") or {}),
             "auto_collected": len(hist),
             "latest_kept": hist[-1] if hist else None,
         }
 
     def export_for_ui(self, catalog_by_id: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
-        """Full 87-slot Tab-1 red collectible payload for lazy-loaded Web Console gallery + 341 catalog badges."""
+        """Auction-droppable Tab-1 red collectible payload for lazy-loaded Web Console gallery + 341 catalog badges."""
         vcat = self.data.get("verified_catalog_tab1") or {}
+        extra_auc = self.data.get("extra_auction_tab1") or {}
         by_slot: Dict[str, Dict[str, Any]] = {}
         catalog_status: Dict[str, Dict[str, Any]] = {}
         for cid_s, info in vcat.items():
@@ -731,28 +791,40 @@ class RedCollectionDB:
             if sl:
                 by_slot[sl] = rec
 
+        all_slots = self.data.get("slots") or []
         slots_out: List[Dict[str, Any]] = []
-        for s in self.data.get("slots") or []:
+        for s in all_slots:
+            if not self._is_auction_slot(s):
+                continue
             sl = str(s.get("slot") or "")
             linked = by_slot.get(sl)
+            ex = extra_auc.get(sl) or {}
             slots_out.append({
                 "slot": sl,
                 "row": int(s.get("row", 0)),
                 "col": int(s.get("col", 0)),
                 "owned": bool(s.get("owned")),
+                "in_auction": True,
                 "file": str(s.get("file") or ""),
                 "catalog_id": linked["catalog_id"] if linked else None,
-                "name": linked["name"] if linked else (s.get("auto_collected_label") or ""),
-                "price": linked["price"] if linked else None,
-                "shape": linked["shape"] if linked else None,
+                "name": (linked["name"] if linked else "") or s.get("name") or ex.get("name") or s.get("auto_collected_label") or "",
+                "price": (linked["price"] if linked else None) or s.get("est_price") or ex.get("est_price"),
+                "shape": (linked["shape"] if linked else None) or s.get("shape") or ex.get("shape"),
+                "verified_source": s.get("verified_source") or ex.get("verified_source") or ("catalog" if linked else ""),
                 "auto_collected_ts": s.get("auto_collected_ts"),
             })
         hist = list(reversed(self.data.get("auto_collected_history") or []))
         return {
-            "tab": self.data.get("tab") or "收藏品(Tab1)",
-            "total": int(self.data.get("total_slots") or len(slots_out)),
+            "tab": "拍卖可出收藏品 (第1页)",
+            "auction_only": True,
+            "total": len(slots_out),
             "owned": sum(1 for x in slots_out if x["owned"]),
             "missing": sum(1 for x in slots_out if not x["owned"]),
+            "all_tab1_total": len(all_slots),
+            "all_tab1_owned": sum(1 for x in all_slots if x.get("owned")),
+            "excluded_non_auction": len(all_slots) - len(slots_out),
+            "verified_catalog": len(vcat),
+            "extra_auction": len(extra_auc),
             "auto_collected_count": len(hist),
             "auto_collected_history": hist[:40],
             "slots": slots_out,

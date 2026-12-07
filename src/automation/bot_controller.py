@@ -60,6 +60,35 @@ def _is_valid_bid_grid(val: int, start_bid: int, step: int) -> bool:
     return False
 
 
+_MAX_SINGLE_JUMP_BY_ROOM = {
+    "大众场": 3_500_000,
+    "新贵场": 8_500_000,
+    "富豪场": 16_000_000,
+}
+
+
+def is_plausible_balance_ocr(new_bal: int, ref_bal: Optional[int], room_name: str = "富豪场") -> bool:
+    """
+    Reject single-frame RapidOCR dropped/extra-digit wallet glitches (e.g. `28,888,998` -> `2,888,998`,
+    missing one `'8'`, which would poison ledger profits with -26.1M and trigger a false room downgrade).
+    """
+    if new_bal <= 0:
+        return False
+    if ref_bal is None or ref_bal < 1_000_000:
+        return True
+    max_jump = _MAX_SINGLE_JUMP_BY_ROOM.get(room_name, 16_000_000)
+    diff = abs(new_bal - ref_bal)
+    if diff > max_jump:
+        return False
+    # Catch 1-digit drop on mid-size balances even if diff <= max_jump (e.g. 9,888,000 -> 988,000)
+    if ref_bal >= 4_000_000 and new_bal < int(ref_bal * 0.22):
+        return False
+    # Catch extra appended digit (x8~x12 spike)
+    if new_bal > int(ref_bal * 4.5) and diff > 3_000_000:
+        return False
+    return True
+
+
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 _LATEST_DEBUG_PRIORITY = {
     "last_warehouse_modal.png": 0,
@@ -368,6 +397,10 @@ class AuctionBotController:
         self._saw_warehouse_modal: bool = False
         self._warehouse_red_checked: bool = False
         self._kept_red_items: List[Dict[str, Any]] = []
+        self._pending_warehouse_mark_picks: List[Any] = []
+        self._bal_outlier_val: Optional[int] = None
+        self._bal_outlier_streak: int = 0
+        self._lobby_wait_bal_ticks: int = 0
         self._saved_settlement_shot: bool = False
         self._observed_start_bid: Optional[int] = None
         self._fa_val_cache: Tuple[Any, Optional[ValuationResult]] = (None, None)
@@ -575,6 +608,8 @@ class AuctionBotController:
             self._saw_warehouse_modal = False
             self._warehouse_red_checked = False
             self._kept_red_items = []
+            self._pending_warehouse_mark_picks = []
+            self._lobby_wait_bal_ticks = 0
             self._saved_settlement_shot = False
             self._observed_start_bid = None
             self._fa_val_cache = (None, None)
@@ -900,6 +935,27 @@ class AuctionBotController:
             self._lobby_match_clicked = False
 
         if obs.my_balance is not None and obs.my_balance > 0:
+            ref_bal = self._latest_balance or self._last_saved_balance_after
+            if not is_plausible_balance_ocr(obs.my_balance, ref_bal, self.cfg.room):
+                # Require 3 consecutive matching outlier readings before accepting a massive jump
+                if (
+                    self._bal_outlier_val is not None
+                    and abs(obs.my_balance - self._bal_outlier_val) <= max(50_000, int(self._bal_outlier_val * 0.02))
+                ):
+                    self._bal_outlier_streak += 1
+                else:
+                    self._bal_outlier_val = obs.my_balance
+                    self._bal_outlier_streak = 1
+                if self._bal_outlier_streak < 3:
+                    obs.my_balance = None
+                else:
+                    self._bal_outlier_val = None
+                    self._bal_outlier_streak = 0
+            else:
+                self._bal_outlier_val = None
+                self._bal_outlier_streak = 0
+
+        if obs.my_balance is not None and obs.my_balance > 0:
             self._latest_balance = obs.my_balance
             if obs.phase == GamePhase.LOBBY and not self._in_match:
                 if self._match_start_balance is None:
@@ -919,6 +975,7 @@ class AuctionBotController:
             GamePhase.BLITZ_WAIT,
             GamePhase.FINAL_AUCTION,
             GamePhase.BID_ALERT_MODAL,
+            GamePhase.ITEM_DRAWER_MODAL,
             GamePhase.SETTLEMENT,
             GamePhase.WAREHOUSE_MODAL,
         ):
@@ -997,98 +1054,132 @@ class AuctionBotController:
 
         # Returning to LOBBY from a match: log exact wallet_delta enriched with FULL settlement & 4-player telemetry!
         if obs.phase == GamePhase.LOBBY and self._in_match:
-            if not self._match_result_saved and self._match_start_balance is not None and obs.my_balance is not None:
-                delta = obs.my_balance - self._match_start_balance
-                won_flag = bool(self._saw_warehouse_modal or self._last_settlement_won)
-                has_gt = self._last_settlement_box_value is not None
-
-                # Build sorted 4-player final bid leaderboard + unified players settlement breakdown
-                final_bids = sorted(
-                    self._final_bid_board_best.values(),
-                    key=lambda x: int(x.get("bid") or 0),
-                    reverse=True,
-                )
-                for idx_fb, fb in enumerate(final_bids, 1):
-                    fb["rank"] = idx_fb
-                bid_by_player = {fb["player"]: int(fb["bid"]) for fb in final_bids if fb.get("player")}
-
-                others_tags = {o.get("player") for o in self._last_settlement_others if o.get("player")}
-                missing_tags = [p for p in ("1P", "2P", "3P", "4P") if p not in others_tags]
-                if won_flag:
-                    winner_tag = "1P"
-                elif len(missing_tags) == 1:
-                    winner_tag = missing_tags[0]
-                elif final_bids:
-                    winner_tag = final_bids[0].get("player")
-                else:
-                    winner_tag = None
-
-                winner_bid = bid_by_player.get(winner_tag) if winner_tag else (
-                    self._auction_highest_bid if self._auction_highest_bid > 0 else None
-                )
-                winner_profit = self._last_settlement_winner_profit
-                if (
-                    winner_profit is None
-                    and self._last_settlement_box_value is not None
-                    and self._last_settlement_winner_cost is not None
+            if obs.my_balance is None and self._lobby_wait_bal_ticks < 4:
+                # Wait up to 4 polls if a single-frame balance OCR glitch was dropped on the 1st lobby frame
+                self._lobby_wait_bal_ticks += 1
+            else:
+                self._lobby_wait_bal_ticks = 0
+                if not self._match_result_saved and self._match_start_balance is not None and (
+                    obs.my_balance is not None or self._last_settlement_my_profit is not None
                 ):
-                    winner_profit = self._last_settlement_box_value - self._last_settlement_winner_cost
+                    won_flag = bool(self._saw_warehouse_modal or self._last_settlement_won)
+                    has_gt = self._last_settlement_box_value is not None
+                    settle_p = self._last_settlement_my_profit
+                    reconciled_from_settlement = False
+                    if obs.my_balance is None:
+                        eff_profit = int(settle_p)
+                        eff_bal_after = self._match_start_balance + eff_profit
+                        reconciled_from_settlement = True
+                    else:
+                        eff_profit = obs.my_balance - self._match_start_balance
+                        eff_bal_after = obs.my_balance
+                        # Reconcile delayed warehouse payout after disconnect or OCR drift when no red item was submitted
+                        if settle_p is not None and (not won_flag or not self._kept_red_items):
+                            settle_pi = int(settle_p)
+                            expected_bal = self._match_start_balance + settle_pi
+                            if (
+                                self._last_saved_balance_after is not None
+                                and abs(obs.my_balance - (self._last_saved_balance_after + settle_pi)) <= 250_000
+                            ):
+                                expected_bal = obs.my_balance
+                            if abs(obs.my_balance - expected_bal) > 500_000 or (
+                                expected_bal == obs.my_balance and abs(eff_profit - settle_pi) > 500_000
+                            ):
+                                eff_profit = settle_pi
+                                eff_bal_after = expected_bal
+                                reconciled_from_settlement = True
 
-                players_summary: List[Dict[str, Any]] = []
-                if has_gt or self._last_settlement_winner_cost is not None or self._last_settlement_winner_name:
-                    players_summary.append({
-                        "role": "winner",
-                        "player": winner_tag,
-                        "name": self._last_settlement_winner_name,
-                        "is_self": won_flag,
-                        "bid": winner_bid,
-                        "cost": self._last_settlement_winner_cost,
-                        "profit": winner_profit,
-                    })
-                for o in self._last_settlement_others:
-                    pt = o.get("player")
-                    players_summary.append({
-                        "role": "other",
-                        "player": pt,
-                        "is_self": bool(o.get("is_self")),
-                        "bid": bid_by_player.get(pt, 0 if final_bids else None),
-                        "profit": o.get("profit"),
-                    })
+                    # Build sorted 4-player final bid leaderboard + unified players settlement breakdown
+                    final_bids = sorted(
+                        self._final_bid_board_best.values(),
+                        key=lambda x: int(x.get("bid") or 0),
+                        reverse=True,
+                    )
+                    for idx_fb, fb in enumerate(final_bids, 1):
+                        fb["rank"] = idx_fb
+                    bid_by_player = {fb["player"]: int(fb["bid"]) for fb in final_bids if fb.get("player")}
 
-                src_tag = (
-                    "wallet_delta+settlement_full"
-                    if self._settlement_complete_captured
-                    else ("wallet_delta+settlement_ocr" if has_gt else "wallet_delta")
-                )
-                self.append_match_result({
-                    "ts": now,
-                    "room": self.cfg.room,
-                    "won": won_flag,
-                    "box_value": self._last_settlement_box_value,
-                    "winner_name": self._last_settlement_winner_name,
-                    "winner_cost": self._last_settlement_winner_cost,
-                    "winner_profit": winner_profit,
-                    "my_net_profit": delta,
-                    "settlement_my_profit": self._last_settlement_my_profit,
-                    "sunk_cost": self.sunk_cost,
-                    "model_v_mean": self._last_v_mean,
-                    "model_v_median": self._last_v_median,
-                    "model_b_star": self._last_b_star,
-                    "model_uncertainty": self._last_uncertainty,
-                    "model_god_clue": self._last_god_clue,
-                    "ui_min_value": self._last_ui_min,
-                    "ui_max_value": self._last_ui_max,
-                    "clues": [c.raw_text for c in self.accumulated_clues if c.raw_text],
-                    "my_bids": list(self._my_bid_history),
-                    "final_bids": final_bids,
-                    "players": players_summary,
-                    "kept_red_items": list(self._kept_red_items),
-                    "balance_after": obs.my_balance,
-                    "source": src_tag,
-                })
-                self._match_result_saved = True
-            self._matches_since_task_check += 1
-            self.reset_match()
+                    others_tags = {o.get("player") for o in self._last_settlement_others if o.get("player")}
+                    missing_tags = [p for p in ("1P", "2P", "3P", "4P") if p not in others_tags]
+                    if won_flag:
+                        winner_tag = "1P"
+                    elif len(missing_tags) == 1:
+                        winner_tag = missing_tags[0]
+                    elif final_bids:
+                        winner_tag = final_bids[0].get("player")
+                    else:
+                        winner_tag = None
+
+                    winner_bid = bid_by_player.get(winner_tag) if winner_tag else (
+                        self._auction_highest_bid if self._auction_highest_bid > 0 else None
+                    )
+                    winner_profit = self._last_settlement_winner_profit
+                    if (
+                        winner_profit is None
+                        and self._last_settlement_box_value is not None
+                        and self._last_settlement_winner_cost is not None
+                    ):
+                        winner_profit = self._last_settlement_box_value - self._last_settlement_winner_cost
+
+                    players_summary: List[Dict[str, Any]] = []
+                    if has_gt or self._last_settlement_winner_cost is not None or self._last_settlement_winner_name:
+                        players_summary.append({
+                            "role": "winner",
+                            "player": winner_tag,
+                            "name": self._last_settlement_winner_name,
+                            "is_self": won_flag,
+                            "bid": winner_bid,
+                            "cost": self._last_settlement_winner_cost,
+                            "profit": winner_profit,
+                        })
+                    for o in self._last_settlement_others:
+                        pt = o.get("player")
+                        players_summary.append({
+                            "role": "other",
+                            "player": pt,
+                            "is_self": bool(o.get("is_self")),
+                            "bid": bid_by_player.get(pt, 0 if final_bids else None),
+                            "profit": o.get("profit"),
+                        })
+
+                    src_tag = (
+                        "settlement_reconciled"
+                        if reconciled_from_settlement
+                        else (
+                            "wallet_delta+settlement_full"
+                            if self._settlement_complete_captured
+                            else ("wallet_delta+settlement_ocr" if has_gt else "wallet_delta")
+                        )
+                    )
+                    self.append_match_result({
+                        "ts": now,
+                        "room": self.cfg.room,
+                        "won": won_flag,
+                        "box_value": self._last_settlement_box_value,
+                        "winner_name": self._last_settlement_winner_name,
+                        "winner_cost": self._last_settlement_winner_cost,
+                        "winner_profit": winner_profit,
+                        "my_net_profit": eff_profit,
+                        "settlement_my_profit": self._last_settlement_my_profit,
+                        "sunk_cost": self.sunk_cost,
+                        "model_v_mean": self._last_v_mean,
+                        "model_v_median": self._last_v_median,
+                        "model_b_star": self._last_b_star,
+                        "model_uncertainty": self._last_uncertainty,
+                        "model_god_clue": self._last_god_clue,
+                        "ui_min_value": self._last_ui_min,
+                        "ui_max_value": self._last_ui_max,
+                        "clues": [c.raw_text for c in self.accumulated_clues if c.raw_text],
+                        "my_bids": list(self._my_bid_history),
+                        "final_bids": final_bids,
+                        "players": players_summary,
+                        "kept_red_items": list(self._kept_red_items),
+                        "balance_after": eff_bal_after,
+                        "source": src_tag,
+                    })
+                    self._match_result_saved = True
+                self._matches_since_task_check += 1
+                self.reset_match()
 
         # Run Bayesian Valuation
         val_res: Optional[ValuationResult] = None
@@ -1180,12 +1271,26 @@ class AuctionBotController:
                 self.my_bids_used = 5
             if self.cfg.auto_click_enabled and (now - self._last_alert_click_ts >= 0.55):
                 ax, ay = self.calibration.center_norm("bid_alert_confirm_btn")
-                sx, sy = self.driver.click_cloud_button(win, ax, ay, idempotent=True, gap_sec=0.22)
+                # Single crisp tap (avoid double-tap where tap 2 clicks through onto a board tile opening the item drawer!)
+                sx, sy = self.driver.click_cloud_button(win, ax, ay, idempotent=False, gap_sec=0.22)
                 self._last_alert_click_ts = time.time()
                 self._last_action_ts = time.time() - 0.85  # Resume Final Auction fast after dismissing!
                 action_executed = f"检测到「出价过低」提示弹窗，已自动点击「确定」({sx},{sy})！"
                 self._log_event({
                     "ts": now, "event": "bid_alert_confirm",
+                    "raw": obs.raw_ocr_lines.get("phase_banner", []),
+                    "px": sx, "py": sy, "diag": self.driver.last_click_diag,
+                })
+
+        # ---------------- PHASE 0.55: ITEM DRAWER (误触棋盘弹出的右侧「可能为以下藏品：」抽屉 -> 秒点右上「×」关闭!) ----------------
+        elif obs.phase == GamePhase.ITEM_DRAWER_MODAL:
+            if self.cfg.auto_click_enabled and (now - self._last_alert_click_ts >= 0.65):
+                sx, sy = self.driver.click_cloud_button(win, 0.933, 0.060, idempotent=False, gap_sec=0.20)
+                self._last_alert_click_ts = time.time()
+                self._last_action_ts = time.time() - 0.85
+                action_executed = f"检测到误触打开的右侧藏品抽屉，已自动点击「×」关闭 ({sx},{sy})！"
+                self._log_event({
+                    "ts": now, "event": "item_drawer_close",
                     "raw": obs.raw_ocr_lines.get("phase_banner", []),
                     "px": sx, "py": sy, "diag": self.driver.last_click_diag,
                 })
@@ -1742,21 +1847,8 @@ class AuctionBotController:
                                 time.sleep(0.24)
                                 kept_cost += est_c
                                 selected_labels.append(pk.verdict.label)
-                                self._kept_red_items.append({
-                                    "label": pk.verdict.label,
-                                    "slot": pk.verdict.slot,
-                                    "catalog_id": pk.verdict.catalog_id,
-                                    "est_price": est_c,
-                                    "ts": round(now, 1),
-                                })
-                                self.red_collection.mark_collected(
-                                    slot=pk.verdict.slot,
-                                    catalog_id=pk.verdict.catalog_id,
-                                    color_crop=pk.crop_rgb,
-                                    label=pk.verdict.label,
-                                    est_price=est_c,
-                                    room=self.cfg.room,
-                                )
+                                # Defer both _kept_red_items & mark_collected until 「放入仓库」 is actually clicked!
+                                self._pending_warehouse_mark_picks.append((pk, est_c, self.cfg.room))
                                 self._log_event({
                                     "ts": now, "event": "warehouse_select_red",
                                     "label": pk.verdict.label, "slot": pk.verdict.slot,
@@ -1791,12 +1883,40 @@ class AuctionBotController:
 
                 wx, wy = self.calibration.center_norm("warehouse_next_btn")
                 self.driver.click_cloud_button(win, wx, wy, idempotent=True, gap_sec=0.28)
-                if skipped_budget:
+                submitted_labels: List[str] = []
+                if self._pending_warehouse_mark_picks:
+                    for pk, est_c, rm in self._pending_warehouse_mark_picks:
+                        try:
+                            self.red_collection.mark_collected(
+                                slot=pk.verdict.slot,
+                                catalog_id=pk.verdict.catalog_id,
+                                color_crop=pk.crop_rgb,
+                                label=pk.verdict.label,
+                                est_price=est_c,
+                                room=rm,
+                            )
+                            self._kept_red_items.append({
+                                "label": pk.verdict.label,
+                                "slot": pk.verdict.slot,
+                                "catalog_id": pk.verdict.catalog_id,
+                                "est_price": est_c,
+                                "ts": round(now, 1),
+                            })
+                            submitted_labels.append(pk.verdict.label)
+                        except Exception:
+                            pass
+                    self._pending_warehouse_mark_picks = []
+                if submitted_labels:
+                    action_executed = f"💎 已点击「放入仓库」，提交红品入库：{', '.join(submitted_labels)}！"
+                elif skipped_budget:
                     action_executed = f"🏆 仓库弹窗：因余额保留底线跳过红品 {', '.join(skipped_budget)}，已点「下一步」转化硬币！"
+                elif self._kept_red_items:
+                    action_executed = "💎 获拍后「研究站仓库」弹窗，已重试点击「放入仓库」！"
                 else:
                     action_executed = "🏆 获拍后「研究站仓库转化」弹窗，已自动点击「下一步」回大厅！"
                 self._log_event({
                     "ts": now, "event": "warehouse_next",
+                    "submitted_red": submitted_labels,
                     "skipped_budget": skipped_budget,
                     "diag": self.driver.last_click_diag,
                 })

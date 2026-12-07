@@ -1348,7 +1348,7 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
         <div id="tool-redcol" style="display:flex;flex-direction:column;gap:12px;min-width:0" hidden>
           <div class="panel" style="display:flex;flex-direction:column;gap:10px">
             <div class="panel-hd">
-              <div class="panel-title">收藏品红品图谱（仅第 1 页 · 共 87 格）</div>
+              <div class="panel-title" id="redPanelTitle">拍卖红品图谱（仅第 1 页 · 拍卖可出）</div>
               <div style="display:flex;align-items:center;gap:6px">
                 <input id="redImportInp" type="file" accept="image/*" multiple hidden>
                 <button id="btnRedImport" class="btn sm primary" type="button">导入图鉴截图</button>
@@ -1363,12 +1363,12 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
             <div id="redStatsStrip" class="g4"></div>
             <div id="redAutoBox" style="padding:9px 11px;border-radius:10px;background:var(--surf-2);border:1px solid var(--line);font-size:12px"></div>
             <div class="chip-row" id="redFltChips">
-              <button class="chip sm active" data-rf="all">全部 (87)</button>
+              <button class="chip sm active" data-rf="all">全部 (28)</button>
               <button class="chip sm" data-rf="missing">只看还差 (缺)</button>
               <button class="chip sm" data-rf="owned">已收录</button>
               <button class="chip sm" data-rf="auto">自动入库</button>
             </div>
-            <div id="redHint" class="dim" style="font-size:12px">仅保留「收藏品(第1页)」未收录红品，其余分类红品一律折现。本地/解锁后点任意格子可手动切换收录状态。</div>
+            <div id="redHint" class="dim" style="font-size:12px">仅保留拍卖大亨可掉落的「💎 收藏品(第1页)」红品（已自动移除非拍卖/仅探索掉落条目）；导入截图仍支持完整 11 排 87 格自动对齐。本地/解锁后点任意格子可手动切换收录状态。</div>
           </div>
           <div id="redGrid" class="red-grid"></div>
         </div>
@@ -3205,11 +3205,18 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
     const slots = rc.slots || [];
     const autoCnt = rc.auto_collected_count || 0;
     const hist = rc.auto_collected_history || [];
+    const exclCnt = rc.excluded_non_auction || 0;
+    if ($('redPanelTitle')) {
+      $('redPanelTitle').textContent = `拍卖红品图谱（第 1 页可出 · 共 ${rc.total} 件）`;
+    }
+    if ($('redHint') && exclCnt > 0) {
+      $('redHint').textContent = `仅展示并追踪拍卖大亨可掉落的「💎 收藏品(第1页)」红品（已移除 ${exclCnt} 件仅探索/非拍卖红品，含实盘补录的橙色32闹钟邦布与黑色贩卖机邦布）；导入截图仍自动对齐完整 11 排 ${rc.all_tab1_total || 87} 格。点击格子可手动切换收录状态。`;
+    }
     $('redStatsStrip').innerHTML = [
       ['已收录', `${rc.owned} / ${rc.total}`, 'pos'],
       ['还差未收录', `${rc.missing} 件`, rc.missing > 0 ? 'neg' : 'pos'],
       ['自动发仓累计', `${autoCnt} 件`, autoCnt > 0 ? 'cyan' : ''],
-      ['收录范围', '仅第1页收藏品', ''],
+      ['已移除非拍卖', exclCnt > 0 ? `${exclCnt} 件` : '仅第1页', ''],
     ].map(([k,v,c]) => `<div class="stat-box"><div class="k">${k}</div><div class="v tnum ${c}" style="font-size:15px">${v}</div></div>`).join('');
 
     if (hist.length) {

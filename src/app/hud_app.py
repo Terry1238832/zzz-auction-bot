@@ -101,6 +101,7 @@ PHASE_LABELS = {
     GamePhase.BLITZ_WAIT: "抢拍等待",
     GamePhase.FINAL_AUCTION: "最终拍卖",
     GamePhase.BID_ALERT_MODAL: "出价过低弹窗",
+    GamePhase.ITEM_DRAWER_MODAL: "藏品抽屉",
     GamePhase.REWARD_MODAL: "奖励弹窗",
     GamePhase.TASK_MODAL: "拍卖任务 · 每周奖励",
     GamePhase.SETTLEMENT: "本局结算",
@@ -300,7 +301,7 @@ class PhaseStepperCanvas(tk.Canvas):
     def set_state(self, phase: GamePhase, round_num: int, secs: float) -> None:
         if phase == GamePhase.WAREHOUSE_MODAL:
             self._phase = GamePhase.SETTLEMENT
-        elif phase in (GamePhase.BID_ALERT_MODAL, GamePhase.BLITZ_WAIT):
+        elif phase in (GamePhase.BID_ALERT_MODAL, GamePhase.ITEM_DRAWER_MODAL, GamePhase.BLITZ_WAIT):
             self._phase = GamePhase.FINAL_AUCTION
         elif phase in (GamePhase.REWARD_MODAL, GamePhase.TASK_MODAL):
             self._phase = GamePhase.LOBBY
@@ -3065,7 +3066,7 @@ class AuctionHUDApp:
         items = self.catalog.filter_items(categories=cat, rarities=rar, shapes=shp)
         rc_summ = self.controller.red_collection.summary()
         vcat = (self.controller.red_collection.data or {}).get("verified_catalog_tab1") or {}
-        rc_txt = f"  |  💎第1页红品: {rc_summ['owned']}/{rc_summ['total']} (缺{rc_summ['missing']})" if rc_summ.get("total") else ""
+        rc_txt = f"  |  💎拍卖红品(第1页): {rc_summ['owned']}/{rc_summ['total']} (缺{rc_summ['missing']})" if rc_summ.get("total") else ""
         if items:
             ps = [x.price for x in items]
             self.var_cat_summary.set(f"命中 {len(items)} 件藏品  |  最低: {min(ps):,}  |  平均: {int(sum(ps)/len(ps)):,}  |  最高: {max(ps):,}{rc_txt}")

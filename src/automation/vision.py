@@ -46,6 +46,7 @@ class GamePhase(str, Enum):
     BLITZ_WAIT = "BLITZ_WAIT"
     FINAL_AUCTION = "FINAL_AUCTION"
     BID_ALERT_MODAL = "BID_ALERT_MODAL"
+    ITEM_DRAWER_MODAL = "ITEM_DRAWER_MODAL"
     REWARD_MODAL = "REWARD_MODAL"
     TASK_MODAL = "TASK_MODAL"
     SETTLEMENT = "SETTLEMENT"
@@ -533,6 +534,37 @@ class ScreenVision:
         green_ratio = float(((gchk[:, :, 1] > 140) & (gchk[:, :, 1] - gchk[:, :, 0] > 40) & (gchk[:, :, 1] - gchk[:, :, 2] > 40)).mean())
         return green_ratio > 0.08
 
+    def _fast_check_item_drawer(self, img: Image.Image) -> bool:
+        """
+        0.4ms pixel pre-filter for the accidental right-side 「可能为以下藏品：」 / 「图鉴」 drawer
+        (opened if a click hits a board tile or 「图鉴」 button, covering phase_banner & bid controls).
+        Signature: neutral grey header at x=0.58..0.88 + orange-red close pill [x] at x=0.905..0.958, y=0.030..0.095.
+        """
+        W, H = img.size
+        xbtn = np.array(img.crop((int(0.905 * W), int(0.030 * H), int(0.958 * W), int(0.095 * H)))).astype(np.float32)
+        warm = (xbtn[:, :, 0] - xbtn[:, :, 2] > 60.0) & (xbtn[:, :, 0] > 130.0) & (xbtn[:, :, 1] < 140.0)
+        if float(warm.mean()) < 0.22:
+            return False
+        hdr = np.array(img.crop((int(0.58 * W), int(0.01 * H), int(0.88 * W), int(0.11 * H)))).astype(np.float32)
+        hmean = hdr.mean(axis=(0, 1))
+        chroma = float(hmean.max() - hmean.min())
+        luma = float(hmean.mean())
+        return chroma < 14.0 and 80.0 <= luma <= 185.0
+
+    def _ocr_crop_line(self, img: Image.Image, x1n: float, y1n: float, x2n: float, y2n: float) -> str:
+        W, H = img.size
+        crop = np.array(img.crop((int(x1n * W), int(y1n * H), int(x2n * W), int(y2n * H))))
+        if crop.shape[0] < 8 or crop.shape[1] < 8:
+            return ""
+        try:
+            res, _ = self._get_ocr()(crop, use_det=False, use_cls=False, use_rec=True)
+            if not res:
+                return ""
+            first = res[0]
+            return str(first[0] if isinstance(first, (list, tuple)) and first else first).strip()
+        except Exception:
+            return ""
+
     def detect_phase(self, img: Image.Image) -> Tuple[GamePhase, int, float, List[str]]:
         # 1. Instant 0.7ms pixel check for 「匹配成功 / 准备」!
         if self._fast_check_match_confirm(img):
@@ -548,12 +580,18 @@ class ScreenVision:
             ):
                 return GamePhase.BID_ALERT_MODAL, 1, 0.0, [alert_txt, btn_txt]
 
+        # 2.2 Instant 0.4ms check for accidental right-side 「可能为以下藏品：」 / 「图鉴」 drawer!
+        if self._fast_check_item_drawer(img):
+            dtitle = self._ocr_crop_line(img, 0.575, 0.025, 0.775, 0.095)
+            if any(k in dtitle for k in ("可能为", "以下藏品", "藏品", "图鉴", "详情")):
+                return GamePhase.ITEM_DRAWER_MODAL, 1, 0.0, [dtitle, "×"]
+
         # 2.5 Instant 0.5ms pre-filter + OCR for 「获得」 reward/grant modal -> [ ✓ 确认 ]!
         if self._fast_check_reward_modal(img):
             title_txt = self.ocr_line(img, "reward_modal_title")
             btn_txt = self.ocr_line(img, "reward_modal_confirm_btn")
             if ("确认" in btn_txt or "确定" in btn_txt) and any(
-                k in title_txt for k in ("获得", "奖励", "恭喜", "提示", "解锁", "完成")
+                k in title_txt for k in ("获得", "奖励", "恭喜", "提示", "解锁", "完成", "仓库", "放入", "入库")
             ):
                 return GamePhase.REWARD_MODAL, 1, 0.0, [title_txt, btn_txt]
 
@@ -564,10 +602,11 @@ class ScreenVision:
             if "任务清单" in ttitle or "一键领取" in tclaim:
                 return GamePhase.TASK_MODAL, 1, 0.0, [ttitle, tclaim]
 
-        # 3. Instant 0.5ms check for Post-Win 「放入研究站仓库 -> 下一步」 modal!
+        # 3. Instant 0.5ms check for Post-Win 「放入研究站仓库 -> 下一步 / 放入仓库」 modal!
+        # Note: after ticking >=1 item checkbox, the right green button changes text from 「下一步」 -> 「放入仓库」!
         if self._fast_check_warehouse_modal(img):
             wbtn = self.ocr_line(img, "warehouse_next_btn")
-            if "下一步" in wbtn or "继续" in wbtn or "确认" in wbtn:
+            if any(k in wbtn for k in ("下一步", "放入", "仓库", "入库", "继续", "确认", "确定")):
                 return GamePhase.WAREHOUSE_MODAL, 1, 0.0, ["研究站仓库转化弹窗", wbtn]
 
         # 3. Instant 0.5ms pre-filter + 35ms rec-only check for Settlement modal (BID WON & BID LOST)!
@@ -1018,7 +1057,7 @@ class ScreenVision:
             obs.task_modal_has_claimable = self._detect_task_modal_claimable(img)
             return obs
 
-        if obs.phase in (GamePhase.MATCH_CONFIRM, GamePhase.BID_ALERT_MODAL, GamePhase.REWARD_MODAL, GamePhase.WAREHOUSE_MODAL, GamePhase.BLITZ_WAIT, GamePhase.UNKNOWN):
+        if obs.phase in (GamePhase.MATCH_CONFIRM, GamePhase.BID_ALERT_MODAL, GamePhase.ITEM_DRAWER_MODAL, GamePhase.REWARD_MODAL, GamePhase.WAREHOUSE_MODAL, GamePhase.BLITZ_WAIT, GamePhase.UNKNOWN):
             return obs
 
         if obs.phase == GamePhase.SETTLEMENT:

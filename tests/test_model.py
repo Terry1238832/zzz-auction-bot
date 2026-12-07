@@ -404,3 +404,46 @@ def test_runtime_image_storage_quota_and_jsonl_trim(tmp_path):
     lines = log_f.read_text(encoding="utf-8").splitlines()
     assert len(lines) >= 5
     assert lines[0].startswith('{"i":') and lines[-1].startswith('{"i":199,')
+
+
+def test_balance_ocr_dropped_digit_guard():
+    from src.automation.bot_controller import is_plausible_balance_ocr
+
+    # Real match #304 glitch: 28,888,998 dropped one '8' -> 2,888,998
+    assert not is_plausible_balance_ocr(2_888_998, 28_998_998, "富豪场")
+    # Real mid-size 1-digit drop: 9,888,000 -> 988,000
+    assert not is_plausible_balance_ocr(988_000, 9_888_000, "富豪场")
+    # Extra digit x10 glitch
+    assert not is_plausible_balance_ocr(288_889_980, 28_998_998, "富豪场")
+    # Legitimate big 富豪场 swings & delayed warehouse payout
+    assert is_plausible_balance_ocr(28_888_998, 28_998_998, "富豪场")
+    assert is_plausible_balance_ocr(16_207_748, 22_985_548, "富豪场")
+    assert is_plausible_balance_ocr(28_998_998, 16_207_748, "富豪场")
+    assert is_plausible_balance_ocr(35_000_000, 28_998_998, "富豪场")
+    # Small account bootstrapping always allowed
+    assert is_plausible_balance_ocr(150_000, 500_000, "大众场")
+    assert is_plausible_balance_ocr(1_200_000, None, "大众场")
+
+
+def test_red_collection_auction_only_28_slots():
+    from src.automation.red_collection import RedCollectionDB
+
+    db = RedCollectionDB()
+    summ = db.summary()
+    ui = db.export_for_ui()
+    assert summ["total"] == 28
+    assert summ["excluded_non_auction"] == 59
+    assert summ["all_tab1_total"] == 87
+    assert len(ui["slots"]) == 28
+    assert len(db.data["slots"]) == 87  # full 11x8 lattice retained internally for screenshot import
+    slot_map = {s["slot"]: s for s in ui["slots"]}
+    # Both live-discovered auction Tab-1 items are included with Chinese names & est prices
+    assert slot_map["r03_c5"]["name"] == "橙色32闹钟邦布"
+    assert slot_map["r03_c6"]["name"] == "黑色贩卖机邦布"
+    # Non-auction exploration-only slots are excluded from UI & scanner refs
+    assert "r00_c0" not in slot_map
+    assert "r09_c4" not in slot_map
+    assert "r10_c3" not in slot_map
+    ref_slots = {sl for sl, _ in db._owned_refs} | {sl for sl, _ in db._missing_refs}
+    assert len(ref_slots) == 28
+    assert "r00_c0" not in ref_slots and "r03_c5" in ref_slots and "r03_c6" in ref_slots

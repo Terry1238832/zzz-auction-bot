@@ -2,617 +2,720 @@
   "version": 1,
   "tab": "珍品收藏 (Tab 1)",
   "total_slots": 87,
-  "owned_count": 35,
-  "missing_count": 52,
+  "owned_count": 39,
+  "missing_count": 48,
   "slots": [
     {
       "slot": "r00_c0",
       "row": 0,
       "col": 0,
       "owned": false,
-      "file": "r00_c0_missing.png"
+      "file": "r00_c0_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c1",
       "row": 0,
       "col": 1,
       "owned": false,
-      "file": "r00_c1_missing.png"
+      "file": "r00_c1_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c2",
       "row": 0,
       "col": 2,
       "owned": false,
-      "file": "r00_c2_missing.png"
+      "file": "r00_c2_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c3",
       "row": 0,
       "col": 3,
       "owned": false,
-      "file": "r00_c3_missing.png"
+      "file": "r00_c3_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c4",
       "row": 0,
       "col": 4,
       "owned": false,
-      "file": "r00_c4_missing.png"
+      "file": "r00_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c5",
       "row": 0,
       "col": 5,
       "owned": false,
-      "file": "r00_c5_missing.png"
+      "file": "r00_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c6",
       "row": 0,
       "col": 6,
       "owned": false,
-      "file": "r00_c6_missing.png"
+      "file": "r00_c6_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r00_c7",
       "row": 0,
       "col": 7,
       "owned": false,
-      "file": "r00_c7_missing.png"
+      "file": "r00_c7_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c0",
       "row": 1,
       "col": 0,
       "owned": true,
-      "file": "r01_c0_owned.png"
+      "file": "r01_c0_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c1",
       "row": 1,
       "col": 1,
       "owned": true,
-      "file": "r01_c1_owned.png"
+      "file": "r01_c1_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c2",
       "row": 1,
       "col": 2,
       "owned": true,
-      "file": "r01_c2_owned.png"
+      "file": "r01_c2_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c3",
       "row": 1,
       "col": 3,
       "owned": true,
-      "file": "r01_c3_owned.png"
+      "file": "r01_c3_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c4",
       "row": 1,
       "col": 4,
       "owned": false,
-      "file": "r01_c4_missing.png"
+      "file": "r01_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c5",
       "row": 1,
       "col": 5,
       "owned": false,
-      "file": "r01_c5_missing.png"
+      "file": "r01_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c6",
       "row": 1,
       "col": 6,
       "owned": false,
-      "file": "r01_c6_missing.png"
+      "file": "r01_c6_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r01_c7",
       "row": 1,
       "col": 7,
       "owned": false,
-      "file": "r01_c7_missing.png"
+      "file": "r01_c7_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c0",
       "row": 2,
       "col": 0,
       "owned": false,
-      "file": "r02_c0_missing.png"
+      "file": "r02_c0_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c1",
       "row": 2,
       "col": 1,
       "owned": true,
-      "file": "r02_c1_owned.png"
+      "file": "r02_c1_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c2",
       "row": 2,
       "col": 2,
       "owned": true,
-      "file": "r02_c2_owned.png"
+      "file": "r02_c2_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c3",
       "row": 2,
       "col": 3,
       "owned": false,
-      "file": "r02_c3_missing.png"
+      "file": "r02_c3_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c4",
       "row": 2,
       "col": 4,
       "owned": false,
-      "file": "r02_c4_missing.png"
+      "file": "r02_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c5",
       "row": 2,
       "col": 5,
       "owned": false,
-      "file": "r02_c5_missing.png"
+      "file": "r02_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c6",
       "row": 2,
       "col": 6,
       "owned": false,
-      "file": "r02_c6_missing.png"
+      "file": "r02_c6_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r02_c7",
       "row": 2,
       "col": 7,
       "owned": false,
-      "file": "r02_c7_missing.png"
+      "file": "r02_c7_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r03_c0",
       "row": 3,
       "col": 0,
       "owned": false,
-      "file": "r03_c0_missing.png"
+      "file": "r03_c0_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r03_c1",
       "row": 3,
       "col": 1,
       "owned": true,
-      "file": "r03_c1_owned.png"
+      "file": "r03_c1_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r03_c2",
       "row": 3,
       "col": 2,
       "owned": true,
-      "file": "r03_c2_owned.png"
+      "file": "r03_c2_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r03_c3",
       "row": 3,
       "col": 3,
       "owned": true,
-      "file": "r03_c3_owned.png"
+      "file": "r03_c3_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r03_c4",
       "row": 3,
       "col": 4,
       "owned": true,
-      "file": "r03_c4_owned.png"
+      "file": "r03_c4_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r03_c5",
       "row": 3,
       "col": 5,
       "owned": true,
-      "file": "r03_c5_owned.png"
+      "file": "r03_c5_owned.png",
+      "in_auction": true,
+      "name": "橙色32闹钟邦布",
+      "shape": "2x2",
+      "est_price": 1500000,
+      "category": "音像文件",
+      "verified_source": "live_settlement+warehouse (match_249/348/370/445)"
     },
     {
       "slot": "r03_c6",
       "row": 3,
       "col": 6,
       "owned": true,
-      "file": "r03_c6_owned.png"
+      "file": "r03_c6_owned.png",
+      "in_auction": true,
+      "name": "黑色贩卖机邦布",
+      "shape": "2x2",
+      "est_price": 1500000,
+      "category": "音像文件",
+      "verified_source": "live_settlement (match_319/327/420)"
     },
     {
       "slot": "r03_c7",
       "row": 3,
       "col": 7,
       "owned": true,
-      "file": "r03_c7_owned.png"
+      "file": "r03_c7_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r04_c0",
       "row": 4,
       "col": 0,
       "owned": true,
-      "file": "r04_c0_owned.png"
+      "file": "r04_c0_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r04_c1",
       "row": 4,
       "col": 1,
       "owned": true,
-      "file": "r04_c1_owned.png"
+      "file": "r04_c1_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r04_c2",
       "row": 4,
       "col": 2,
       "owned": true,
-      "file": "r04_c2_owned.png"
+      "file": "r04_c2_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r04_c3",
       "row": 4,
       "col": 3,
       "owned": false,
-      "file": "r04_c3_missing.png"
+      "file": "r04_c3_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r04_c4",
       "row": 4,
       "col": 4,
       "owned": false,
-      "file": "r04_c4_missing.png"
+      "file": "r04_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r04_c5",
       "row": 4,
       "col": 5,
       "owned": false,
-      "file": "r04_c5_missing.png"
+      "file": "r04_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r04_c6",
       "row": 4,
       "col": 6,
       "owned": false,
-      "file": "r04_c6_missing.png"
+      "file": "r04_c6_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r04_c7",
       "row": 4,
       "col": 7,
       "owned": false,
-      "file": "r04_c7_missing.png"
+      "file": "r04_c7_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c0",
       "row": 5,
       "col": 0,
       "owned": false,
-      "file": "r05_c0_missing.png"
+      "file": "r05_c0_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c1",
       "row": 5,
       "col": 1,
       "owned": false,
-      "file": "r05_c1_missing.png"
+      "file": "r05_c1_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c2",
       "row": 5,
       "col": 2,
       "owned": false,
-      "file": "r05_c2_missing.png"
+      "file": "r05_c2_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c3",
       "row": 5,
       "col": 3,
       "owned": false,
-      "file": "r05_c3_missing.png"
+      "file": "r05_c3_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c4",
       "row": 5,
       "col": 4,
       "owned": false,
-      "file": "r05_c4_missing.png"
+      "file": "r05_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c5",
       "row": 5,
       "col": 5,
       "owned": false,
-      "file": "r05_c5_missing.png"
+      "file": "r05_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c6",
       "row": 5,
       "col": 6,
       "owned": false,
-      "file": "r05_c6_missing.png"
+      "file": "r05_c6_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r05_c7",
       "row": 5,
       "col": 7,
       "owned": false,
-      "file": "r05_c7_missing.png"
+      "file": "r05_c7_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r06_c0",
       "row": 6,
       "col": 0,
       "owned": false,
-      "file": "r06_c0_missing.png"
+      "file": "r06_c0_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r06_c1",
       "row": 6,
       "col": 1,
       "owned": false,
-      "file": "r06_c1_missing.png"
+      "file": "r06_c1_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r06_c2",
       "row": 6,
       "col": 2,
       "owned": false,
-      "file": "r06_c2_missing.png"
+      "file": "r06_c2_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r06_c3",
       "row": 6,
       "col": 3,
       "owned": false,
-      "file": "r06_c3_missing.png"
+      "file": "r06_c3_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r06_c4",
       "row": 6,
       "col": 4,
       "owned": true,
-      "file": "r06_c4_owned.png"
+      "file": "r06_c4_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r06_c5",
       "row": 6,
       "col": 5,
       "owned": true,
-      "file": "r06_c5_owned.png"
+      "file": "r06_c5_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r06_c6",
       "row": 6,
       "col": 6,
       "owned": true,
-      "file": "r06_c6_owned.png"
+      "file": "r06_c6_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r06_c7",
       "row": 6,
       "col": 7,
       "owned": true,
-      "file": "r06_c7_owned.png"
+      "file": "r06_c7_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r07_c0",
       "row": 7,
       "col": 0,
       "owned": true,
-      "file": "r07_c0_owned.png"
+      "file": "r07_c0_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c1",
       "row": 7,
       "col": 1,
       "owned": true,
-      "file": "r07_c1_owned.png"
+      "file": "r07_c1_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c2",
       "row": 7,
       "col": 2,
       "owned": true,
-      "file": "r07_c2_owned.png"
+      "file": "r07_c2_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c3",
       "row": 7,
       "col": 3,
       "owned": true,
-      "file": "r07_c3_owned.png"
+      "file": "r07_c3_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c4",
       "row": 7,
       "col": 4,
       "owned": false,
-      "file": "r07_c4_missing.png"
+      "file": "r07_c4_missing.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c5",
       "row": 7,
       "col": 5,
       "owned": true,
-      "file": "r07_c5_owned.png"
+      "file": "r07_c5_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c6",
       "row": 7,
       "col": 6,
-      "owned": false,
-      "file": "r07_c6_missing.png"
+      "owned": true,
+      "file": "r07_c6_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r07_c7",
       "row": 7,
       "col": 7,
       "owned": true,
-      "file": "r07_c7_owned.png"
+      "file": "r07_c7_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r08_c0",
       "row": 8,
       "col": 0,
-      "owned": false,
-      "file": "r08_c0_missing.png"
+      "owned": true,
+      "file": "r08_c0_owned.png",
+      "auto_collected_ts": 1796645348.7,
+      "auto_collected_label": "#13 红宝石",
+      "in_auction": true
     },
     {
       "slot": "r08_c1",
       "row": 8,
       "col": 1,
       "owned": true,
-      "file": "r08_c1_owned.png"
+      "file": "r08_c1_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r08_c2",
       "row": 8,
       "col": 2,
-      "owned": false,
-      "file": "r08_c2_missing.png"
+      "owned": true,
+      "file": "r08_c2_owned.png",
+      "auto_collected_ts": 1796634587.1,
+      "auto_collected_label": "#14 蓝宝石",
+      "in_auction": true
     },
     {
       "slot": "r08_c3",
       "row": 8,
       "col": 3,
-      "owned": false,
-      "file": "r08_c3_missing.png"
+      "owned": true,
+      "file": "r08_c3_owned.png",
+      "auto_collected_ts": 1796624431.4,
+      "auto_collected_label": "#44 绿宝石",
+      "in_auction": true
     },
     {
       "slot": "r08_c4",
       "row": 8,
       "col": 4,
       "owned": true,
-      "file": "r08_c4_owned.png"
+      "file": "r08_c4_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r08_c5",
       "row": 8,
       "col": 5,
       "owned": false,
-      "file": "r08_c5_missing.png"
+      "file": "r08_c5_missing.png",
+      "in_auction": true
     },
     {
       "slot": "r08_c6",
       "row": 8,
       "col": 6,
       "owned": true,
-      "file": "r08_c6_owned.png"
+      "file": "r08_c6_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r08_c7",
       "row": 8,
       "col": 7,
       "owned": true,
-      "file": "r08_c7_owned.png"
+      "file": "r08_c7_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r09_c0",
       "row": 9,
       "col": 0,
       "owned": false,
-      "file": "r09_c0_missing.png"
+      "file": "r09_c0_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c1",
       "row": 9,
       "col": 1,
       "owned": true,
-      "file": "r09_c1_owned.png"
+      "file": "r09_c1_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c2",
       "row": 9,
       "col": 2,
       "owned": false,
-      "file": "r09_c2_missing.png"
+      "file": "r09_c2_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c3",
       "row": 9,
       "col": 3,
       "owned": true,
-      "file": "r09_c3_owned.png"
+      "file": "r09_c3_owned.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c4",
       "row": 9,
       "col": 4,
       "owned": false,
-      "file": "r09_c4_missing.png"
+      "file": "r09_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c5",
       "row": 9,
       "col": 5,
       "owned": false,
-      "file": "r09_c5_missing.png"
+      "file": "r09_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c6",
       "row": 9,
       "col": 6,
       "owned": false,
-      "file": "r09_c6_missing.png"
+      "file": "r09_c6_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r09_c7",
       "row": 9,
       "col": 7,
       "owned": false,
-      "file": "r09_c7_missing.png"
+      "file": "r09_c7_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r10_c0",
       "row": 10,
       "col": 0,
       "owned": true,
-      "file": "r10_c0_owned.png"
+      "file": "r10_c0_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r10_c1",
       "row": 10,
       "col": 1,
       "owned": true,
-      "file": "r10_c1_owned.png"
+      "file": "r10_c1_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r10_c2",
       "row": 10,
       "col": 2,
       "owned": true,
-      "file": "r10_c2_owned.png"
+      "file": "r10_c2_owned.png",
+      "in_auction": true
     },
     {
       "slot": "r10_c3",
       "row": 10,
       "col": 3,
       "owned": false,
-      "file": "r10_c3_missing.png"
+      "file": "r10_c3_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r10_c4",
       "row": 10,
       "col": 4,
       "owned": false,
-      "file": "r10_c4_missing.png"
+      "file": "r10_c4_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r10_c5",
       "row": 10,
       "col": 5,
       "owned": false,
-      "file": "r10_c5_missing.png"
+      "file": "r10_c5_missing.png",
+      "in_auction": false
     },
     {
       "slot": "r10_c6",
       "row": 10,
       "col": 6,
       "owned": false,
-      "file": "r10_c6_missing.png"
+      "file": "r10_c6_missing.png",
+      "in_auction": false
     }
   ],
   "verified_catalog_tab1": {
@@ -654,7 +757,7 @@
     "23": {
       "name": "绿色邦布杯",
       "slot": "r07_c6",
-      "owned": false
+      "owned": true
     },
     "48": {
       "name": "紫色邦布杯",
@@ -684,12 +787,12 @@
     "13": {
       "name": "红宝石",
       "slot": "r08_c0",
-      "owned": false
+      "owned": true
     },
     "14": {
       "name": "蓝宝石",
       "slot": "r08_c2",
-      "owned": false
+      "owned": true
     },
     "43": {
       "name": "黄宝石",
@@ -699,7 +802,7 @@
     "44": {
       "name": "绿宝石",
       "slot": "r08_c3",
-      "owned": false
+      "owned": true
     },
     "15": {
       "name": "米色32闹钟邦布",
@@ -747,5 +850,51 @@
       "owned": true
     }
   },
-  "auto_collected_history": []
+  "auto_collected_history": [
+    {
+      "ts": 1796624431.4,
+      "slot": "r08_c3",
+      "catalog_id": 44,
+      "label": "#44 绿宝石",
+      "est_price": 1100000,
+      "room": "富豪场"
+    },
+    {
+      "ts": 1796634587.1,
+      "slot": "r08_c2",
+      "catalog_id": 14,
+      "label": "#14 蓝宝石",
+      "est_price": 1500000,
+      "room": "富豪场"
+    },
+    {
+      "ts": 1796645348.7,
+      "slot": "r08_c0",
+      "catalog_id": 13,
+      "label": "#13 红宝石",
+      "est_price": 1500000,
+      "room": "富豪场"
+    }
+  ],
+  "last_import_ts": 1796604786.6,
+  "extra_auction_tab1": {
+    "r03_c5": {
+      "name": "橙色32闹钟邦布",
+      "shape": "2x2",
+      "est_price": 1500000,
+      "category": "音像文件",
+      "verified_source": "live_settlement+warehouse (match_249/348/370/445)"
+    },
+    "r03_c6": {
+      "name": "黑色贩卖机邦布",
+      "shape": "2x2",
+      "est_price": 1500000,
+      "category": "音像文件",
+      "verified_source": "live_settlement (match_319/327/420)"
+    }
+  },
+  "auction_slots_count": 28,
+  "auction_owned_count": 26,
+  "auction_missing_count": 2,
+  "excluded_non_auction_count": 59
 }
