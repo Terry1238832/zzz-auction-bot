@@ -581,6 +581,7 @@ class AuctionHUDApp:
             history_log_path=self.controller.log_path,
             results_provider=self.controller.load_match_results,
             live_frame_provider=self._capture_live_frame_for_lan,
+            cached_frame_provider=self.controller.get_latest_frame,
         )
         self._lan_ok = self.lan_monitor.start()
 
@@ -1567,7 +1568,11 @@ class AuctionHUDApp:
                 val = r.get(opt_k)
                 if val is not None and val != [] and val != "":
                     m_obj[opt_k] = val
-            if not m_obj.get("settlement_shot"):
+            existing_shot = m_obj.get("settlement_shot")
+            if existing_shot:
+                if not os.path.exists(os.path.join(self.controller.settlement_shots_dir, str(existing_shot))):
+                    m_obj.pop("settlement_shot", None)
+            else:
                 cand_fn = f"match_{seq}.jpg"
                 if os.path.exists(os.path.join(self.controller.settlement_shots_dir, cand_fn)):
                     m_obj["settlement_shot"] = cand_fn

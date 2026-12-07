@@ -60,6 +60,128 @@ def _is_valid_bid_grid(val: int, start_bid: int, step: int) -> bool:
     return False
 
 
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+_LATEST_DEBUG_PRIORITY = {
+    "last_warehouse_modal.png": 0,
+    "last_warehouse_modal.jpg": 0,
+    "last_settlement.png": 1,
+    "last_settlement.jpg": 1,
+    "latest_frame.png": 2,
+    "latest_frame.jpg": 2,
+}
+
+
+def prune_runtime_image_storage(
+    data_dir: str,
+    max_bytes: int,
+    stale_tmp_sec: float = 30.0,
+) -> Tuple[int, int]:
+    """
+    Enforce a strict total-byte ceiling across runtime screenshot folders
+    (`data/live_debug` and `data/settlement_shots`) while NEVER touching static assets
+    (`icons/`, `collection_red_refs/`, `catalog.*`, `red_collection.json`, `match_results.jsonl`).
+
+    Eviction order (oldest first within each tier):
+      0. Archived debug captures in `live_debug` (e.g. `warehouse_*.png` / `warehouse_*.jpg`).
+      1. Oldest match settlement thumbnails in `settlement_shots` (`match_<seq>.jpg`).
+      2. Current rolling debug frames (`last_warehouse_modal` -> `last_settlement` -> `latest_frame`),
+         only if the quota is smaller than those 3 files combined.
+
+    Returns `(deleted_count, remaining_bytes)`.
+    """
+    budget = max(0, int(max_bytes))
+    now = time.time()
+    live_debug_dir = os.path.join(data_dir, "live_debug")
+    shots_dir = os.path.join(data_dir, "settlement_shots")
+    # entries: (tier, sort_key, size_bytes, full_path)
+    entries: List[Tuple[int, Tuple, int, str]] = []
+    deleted = 0
+
+    for folder, is_shots in ((live_debug_dir, False), (shots_dir, True)):
+        if not os.path.isdir(folder):
+            continue
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for fn in names:
+            fp = os.path.join(folder, fn)
+            low = fn.lower()
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            if not os.path.isfile(fp):
+                continue
+            # Clean stale crashed atomic-write temp files first
+            if low.endswith(".tmp") or ".tmp." in low:
+                if now - st.st_mtime >= stale_tmp_sec:
+                    try:
+                        os.remove(fp)
+                        deleted += 1
+                    except OSError:
+                        pass
+                continue
+            if not low.endswith(_IMAGE_EXTS):
+                continue
+            if is_shots:
+                if low.startswith("match_") and low.endswith(".jpg") and low[6:-4].isdigit():
+                    sort_key: Tuple = (0, int(low[6:-4]), st.st_mtime, fn)
+                else:
+                    sort_key = (1, 0, st.st_mtime, fn)
+                entries.append((1, sort_key, st.st_size, fp))
+            elif low in _LATEST_DEBUG_PRIORITY:
+                entries.append((2, (_LATEST_DEBUG_PRIORITY[low], st.st_mtime, fn), st.st_size, fp))
+            else:
+                entries.append((0, (st.st_mtime, fn), st.st_size, fp))
+
+    total = sum(e[2] for e in entries)
+    if total <= budget:
+        return deleted, total
+
+    entries.sort(key=lambda e: (e[0], e[1]))
+    for _tier, _skey, size, fp in entries:
+        if total <= budget:
+            break
+        try:
+            os.remove(fp)
+            total -= size
+            deleted += 1
+        except OSError:
+            pass
+    return deleted, max(0, total)
+
+
+def trim_jsonl_if_oversized(
+    path: str,
+    max_bytes: int = 20 * 1024 * 1024,
+    keep_bytes: int = 10 * 1024 * 1024,
+) -> bool:
+    """Keep the newest newline-aligned `keep_bytes` of an append-only JSONL log if it exceeds `max_bytes`."""
+    try:
+        if not os.path.isfile(path):
+            return False
+        sz = os.path.getsize(path)
+        if sz <= max_bytes or keep_bytes <= 0:
+            return False
+        start = max(0, sz - keep_bytes)
+        tmp = path + ".trim.tmp"
+        with open(path, "rb") as rf:
+            rf.seek(start)
+            if start > 0:
+                rf.readline()  # discard partial first line
+            with open(tmp, "wb") as wf:
+                while True:
+                    chunk = rf.read(256 * 1024)
+                    if not chunk:
+                        break
+                    wf.write(chunk)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
 @dataclass
 class BotConfig:
     room: str = "大众场"
@@ -81,6 +203,8 @@ class BotConfig:
     action_cooldown_sec: float = 1.40
     cloud_mode: bool = True
     cloud_latency_ms: int = 160
+    max_image_storage_mb: int = 50               # Hard cap for data/live_debug + data/settlement_shots
+    debug_frame_disk_interval_sec: float = 300.0 # Write latest_frame.png to disk at most once per N sec (0=RAM only)
     preferred_hwnd: Optional[int] = None
 
     _PERSIST_FIELDS = (
@@ -90,6 +214,7 @@ class BotConfig:
         "high_upgrade_balance", "high_downgrade_balance",
         "hard_max_bid_cap", "poll_interval_sec", "action_cooldown_sec",
         "cloud_mode", "cloud_latency_ms",
+        "max_image_storage_mb", "debug_frame_disk_interval_sec",
     )
 
     @classmethod
@@ -116,6 +241,16 @@ class BotConfig:
                     continue
                 if k == "risk_mode" and val not in ("conservative", "balanced", "aggressive"):
                     continue
+                if k == "max_image_storage_mb":
+                    try:
+                        val = max(10, min(2048, int(val)))
+                    except (TypeError, ValueError):
+                        continue
+                if k == "debug_frame_disk_interval_sec":
+                    try:
+                        val = max(0.0, min(86400.0, float(val)))
+                    except (TypeError, ValueError):
+                        continue
                 if val is not None:
                     setattr(cfg, k, val)
         except Exception:
@@ -245,6 +380,14 @@ class AuctionBotController:
         self._task_open_attempts: int = 0
         self._task_claim_clicks: int = 0
         self._start_ts: float = time.time()
+        self._latest_frame_lock = threading.Lock()
+        self._latest_frame_img = None
+        self._latest_frame_ts: float = 0.0
+        self._last_debug_frame_disk_ts: float = 0.0
+        self._last_debug_json_disk_ts: float = 0.0
+        self._last_debug_json_phase: Optional[GamePhase] = None
+        self._last_storage_prune_ts: float = 0.0
+        self._last_image_storage_bytes: int = 0
 
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         self.log_path = os.path.join(root, "data", "match_history.jsonl")
@@ -256,6 +399,32 @@ class AuctionBotController:
                 self._last_saved_balance_after = int(prev_rows[-1]["balance_after"])
         except Exception:
             pass
+        self.prune_storage(force=True)
+
+    def get_latest_frame(self, max_age_sec: float = 4.0):
+        """Return a thread-safe copy of the newest in-memory captured frame (zero disk I/O)."""
+        with self._latest_frame_lock:
+            im = self._latest_frame_img
+            ts = self._latest_frame_ts
+            if im is None or (max_age_sec > 0 and (time.time() - ts) > max_age_sec):
+                return None
+            return im.copy()
+
+    def prune_storage(self, force: bool = False) -> Tuple[int, int]:
+        """Enforce `max_image_storage_mb` on runtime screenshots and trim oversized event log."""
+        now = time.time()
+        if not force and (now - self._last_storage_prune_ts) < 300.0:
+            return 0, self._last_image_storage_bytes
+        self._last_storage_prune_ts = now
+        try:
+            data_dir = os.path.dirname(os.path.abspath(self.log_path))
+            cap_mb = max(10, min(2048, int(getattr(self.cfg, "max_image_storage_mb", 50))))
+            deleted, remaining = prune_runtime_image_storage(data_dir, cap_mb * 1024 * 1024)
+            self._last_image_storage_bytes = remaining
+            trim_jsonl_if_oversized(self.log_path, max_bytes=20 * 1024 * 1024, keep_bytes=10 * 1024 * 1024)
+            return deleted, remaining
+        except Exception:
+            return 0, self._last_image_storage_bytes
 
     def compute_target_room(self, balance: int, now: Optional[float] = None) -> str:
         """
@@ -320,16 +489,17 @@ class AuctionBotController:
             tmp_path = out_path + ".tmp"
             crop.save(tmp_path, format="JPEG", quality=80, optimize=True)
             os.replace(tmp_path, out_path)
-            # Prune oldest shots if > 150 files so disk stays < 8MB
+            # Soft file cap (300) + strict global byte quota (`max_image_storage_mb`)
             try:
                 files = sorted(
                     (f for f in os.listdir(self.settlement_shots_dir) if f.startswith("match_") and f.endswith(".jpg")),
                     key=lambda fn: int(fn[6:-4]) if fn[6:-4].isdigit() else 0,
                 )
-                for old_fn in files[:-150]:
+                for old_fn in files[:-300]:
                     os.remove(os.path.join(self.settlement_shots_dir, old_fn))
             except Exception:
                 pass
+            self.prune_storage(force=True)
             return fname
         except Exception:
             return None
@@ -428,51 +598,76 @@ class AuctionBotController:
             pass
 
     def _save_debug_atomic(self, img, win: WindowInfo, obs: FrameObservation, now: float, action_executed: str = "") -> None:
+        # Always publish latest frame to RAM cache (zero SSD write, zero PNG encoding CPU!)
+        with self._latest_frame_lock:
+            self._latest_frame_img = img
+            self._latest_frame_ts = now
         try:
             dbg_dir = os.path.join(os.path.dirname(self.log_path), "live_debug")
-            os.makedirs(dbg_dir, exist_ok=True)
-            tmp_png = os.path.join(dbg_dir, "latest_frame.tmp.png")
-            dst_png = os.path.join(dbg_dir, "latest_frame.png")
-            img.save(tmp_png)
-            os.replace(tmp_png, dst_png)
+            frame_interval = float(getattr(self.cfg, "debug_frame_disk_interval_sec", 300.0))
+            should_write_png = (
+                frame_interval > 0.0
+                and (self._last_debug_frame_disk_ts <= 0.0 or (now - self._last_debug_frame_disk_ts) >= frame_interval)
+            )
+            should_write_json = (
+                bool(action_executed)
+                or obs.phase != self._last_debug_json_phase
+                or (now - self._last_debug_json_disk_ts) >= 5.0
+            )
+            if not should_write_png and not should_write_json:
+                self.prune_storage(force=False)
+                return
 
-            tmp_json = os.path.join(dbg_dir, "latest_ocr.tmp.json")
-            dst_json = os.path.join(dbg_dir, "latest_ocr.json")
-            with open(tmp_json, "w", encoding="utf-8") as df:
-                json.dump({
-                    "ts": now,
-                    "bot_pid": os.getpid(),
-                    "uptime_sec": round(now - self._start_ts, 1),
-                    "last_action_ts": self._last_action_ts,
-                    "room": self.cfg.room,
-                    "auto_room_switch": self.cfg.auto_room_switch,
-                    "hard_max_bid_cap": self.cfg.hard_max_bid_cap,
-                    "auto_click_enabled": self.cfg.auto_click_enabled,
-                    "window": {"title": win.title, "process": win.process_name, "w": win.width, "h": win.height},
-                    "phase": obs.phase.value,
-                    "round": obs.round_num,
-                    "seconds_left": obs.seconds_left,
-                    "ui_val": [obs.ui_min_value, obs.ui_max_value],
-                    "curr_bid": obs.current_highest_bid,
-                    "staged_bid": obs.staged_my_bid,
-                    "steps": [obs.small_bid_step, obs.big_bid_step],
-                    "am_highest": obs.am_i_highest_bidder,
-                    "balance": obs.my_balance,
-                    "bids_used": obs.my_bids_used,
-                    "bids_used_known": obs.my_bids_used_known,
-                    "my_ready_checked": obs.my_ready_checked,
-                    "personal_bought": obs.personal_bought_this_round,
-                    "leading_rare_idx": obs.leading_rare_clue_index,
-                    "lobby_selected_room": obs.lobby_selected_room,
-                    "settlement_animating": obs.settlement_animating,
-                    "raw_ocr": obs.raw_ocr_lines,
-                    "parsed_clues": [c.raw_text for c in obs.parsed_clues],
-                    "board_items_count": len(obs.board_items),
-                    "revealed_tiles": obs.revealed_tiles_count,
-                    "settlement_box_value": obs.settlement_box_value,
-                    "action_executed": action_executed,
-                }, df, ensure_ascii=False, indent=2)
-            os.replace(tmp_json, dst_json)
+            os.makedirs(dbg_dir, exist_ok=True)
+            if should_write_png:
+                tmp_png = os.path.join(dbg_dir, "latest_frame.tmp.png")
+                dst_png = os.path.join(dbg_dir, "latest_frame.png")
+                img.save(tmp_png)
+                os.replace(tmp_png, dst_png)
+                self._last_debug_frame_disk_ts = now
+
+            if should_write_json:
+                tmp_json = os.path.join(dbg_dir, "latest_ocr.tmp.json")
+                dst_json = os.path.join(dbg_dir, "latest_ocr.json")
+                with open(tmp_json, "w", encoding="utf-8") as df:
+                    json.dump({
+                        "ts": now,
+                        "bot_pid": os.getpid(),
+                        "uptime_sec": round(now - self._start_ts, 1),
+                        "last_action_ts": self._last_action_ts,
+                        "room": self.cfg.room,
+                        "auto_room_switch": self.cfg.auto_room_switch,
+                        "hard_max_bid_cap": self.cfg.hard_max_bid_cap,
+                        "auto_click_enabled": self.cfg.auto_click_enabled,
+                        "window": {"title": win.title, "process": win.process_name, "w": win.width, "h": win.height},
+                        "phase": obs.phase.value,
+                        "round": obs.round_num,
+                        "seconds_left": obs.seconds_left,
+                        "ui_val": [obs.ui_min_value, obs.ui_max_value],
+                        "curr_bid": obs.current_highest_bid,
+                        "staged_bid": obs.staged_my_bid,
+                        "steps": [obs.small_bid_step, obs.big_bid_step],
+                        "am_highest": obs.am_i_highest_bidder,
+                        "balance": obs.my_balance,
+                        "bids_used": obs.my_bids_used,
+                        "bids_used_known": obs.my_bids_used_known,
+                        "my_ready_checked": obs.my_ready_checked,
+                        "personal_bought": obs.personal_bought_this_round,
+                        "leading_rare_idx": obs.leading_rare_clue_index,
+                        "lobby_selected_room": obs.lobby_selected_room,
+                        "settlement_animating": obs.settlement_animating,
+                        "raw_ocr": obs.raw_ocr_lines,
+                        "parsed_clues": [c.raw_text for c in obs.parsed_clues],
+                        "board_items_count": len(obs.board_items),
+                        "revealed_tiles": obs.revealed_tiles_count,
+                        "settlement_box_value": obs.settlement_box_value,
+                        "action_executed": action_executed,
+                    }, df, ensure_ascii=False, indent=2)
+                os.replace(tmp_json, dst_json)
+                self._last_debug_json_disk_ts = now
+                self._last_debug_json_phase = obs.phase
+
+            self.prune_storage(force=should_write_png)
         except Exception:
             pass
 
@@ -1414,6 +1609,7 @@ class AuctionBotController:
                             img.save(os.path.join(sdir, "last_settlement.png"))
                             self._pending_settlement_img = img.copy()
                             self._saved_settlement_shot = True
+                            self.prune_storage(force=True)
                         except Exception:
                             pass
                     if self._settlement_logged_val != self._last_settlement_box_value:
@@ -1472,6 +1668,7 @@ class AuctionBotController:
                             img.save(os.path.join(sdir, "last_settlement.png"))
                             self._pending_settlement_img = img.copy()
                             self._saved_settlement_shot = True
+                            self.prune_storage(force=True)
                         except Exception:
                             pass
                     nx, ny = self.calibration.center_norm("settlement_next_btn")
@@ -1494,17 +1691,25 @@ class AuctionBotController:
                 try:
                     wdir = os.path.join(os.path.dirname(self.log_path), "live_debug")
                     os.makedirs(wdir, exist_ok=True)
-                    img.save(os.path.join(wdir, f"warehouse_{int(now)}.png"))
+                    wh_dst = os.path.join(wdir, f"warehouse_{int(now)}.jpg")
+                    wh_tmp = wh_dst + ".tmp"
+                    img.convert("RGB").save(wh_tmp, format="JPEG", quality=85, optimize=True)
+                    os.replace(wh_tmp, wh_dst)
                     img.save(os.path.join(wdir, "last_warehouse_modal.png"))
-                    # Cap retained warehouse debug screenshots at 25 (~85 MB max) for long unattended runs
+                    # Soft count cap (25) + strict global byte quota (`max_image_storage_mb`)
                     wh_files = sorted(
-                        (f for f in os.listdir(wdir) if f.startswith("warehouse_") and f.endswith(".png")),
+                        (
+                            f for f in os.listdir(wdir)
+                            if f.startswith("warehouse_") and f.lower().endswith((".png", ".jpg", ".jpeg"))
+                        ),
+                        key=lambda fn: os.path.getmtime(os.path.join(wdir, fn)),
                     )
                     for old_f in wh_files[:-25]:
                         try:
                             os.remove(os.path.join(wdir, old_f))
                         except OSError:
                             pass
+                    self.prune_storage(force=True)
                 except Exception:
                     pass
             self._saw_warehouse_modal = True

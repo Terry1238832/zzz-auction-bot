@@ -340,3 +340,67 @@ def test_ocr_typos_yi_as_z_and_clue_rule_ordering(catalog: CatalogDB):
     assert vr_of("所有占格恰好为4格的藏品，其平均单件价值") <= 0.10
     assert vr_of("随机显示1件最高品质藏品的轮廓。") <= 0.16
     assert vr_of("随机显示1件占格最多藏品的品类。") <= 0.25
+
+
+def test_runtime_image_storage_quota_and_jsonl_trim(tmp_path):
+    """prune_runtime_image_storage evicts oldest debug captures first, then oldest settlement shots, never static files."""
+    import os
+    from src.automation.bot_controller import prune_runtime_image_storage, trim_jsonl_if_oversized
+
+    dbg = tmp_path / "live_debug"
+    shots = tmp_path / "settlement_shots"
+    icons = tmp_path / "icons"
+    dbg.mkdir()
+    shots.mkdir()
+    icons.mkdir()
+
+    def mk(p, nbytes, mtime):
+        p.write_bytes(b"x" * nbytes)
+        os.utime(p, (mtime, mtime))
+
+    # Protected static asset & ledger
+    icon_f = icons / "item_1.png"
+    mk(icon_f, 5000, 100)
+    results_f = tmp_path / "match_results.jsonl"
+    results_f.write_text('{"seq":1}\n', encoding="utf-8")
+
+    # Archived debug captures (tier 0: evicted first, oldest first)
+    wh_old = dbg / "warehouse_100.png"
+    wh_new = dbg / "warehouse_200.jpg"
+    mk(wh_old, 4000, 100)
+    mk(wh_new, 4000, 200)
+    # Current rolling latest frames (tier 2: kept unless quota is tiny)
+    lat = dbg / "latest_frame.png"
+    mk(lat, 2000, 500)
+    # Settlement shots (tier 1: evicted after archived debug captures, lowest seq first)
+    s1 = shots / "match_1.jpg"
+    s2 = shots / "match_2.jpg"
+    s10 = shots / "match_10.jpg"
+    mk(s1, 3000, 300)
+    mk(s2, 3000, 310)
+    mk(s10, 3000, 320)
+    # Stale temp file (>30s old) cleaned automatically
+    stale_tmp = dbg / "latest_frame.tmp.png"
+    mk(stale_tmp, 1000, 10)
+
+    # Total runtime images = 4000+4000+2000+3000+3000+3000 = 19000 bytes; cap at 9000
+    deleted, rem = prune_runtime_image_storage(str(tmp_path), max_bytes=9000)
+    assert not stale_tmp.exists()
+    assert not wh_old.exists() and not wh_new.exists()
+    assert not s1.exists()          # evicted after both warehouse files (remaining = 2000+3000+3000 = 8000 <= 9000)
+    assert s2.exists() and s10.exists() and lat.exists()
+    assert icon_f.exists() and results_f.exists()
+    assert rem == 8000 and deleted == 4
+
+    # Tiny quota even evicts rolling debug frame cleanly
+    deleted2, rem2 = prune_runtime_image_storage(str(tmp_path), max_bytes=1000)
+    assert rem2 == 0 and deleted2 == 3
+    assert icon_f.exists() and results_f.exists()
+
+    # JSONL trimming preserves newline alignment and newest tail
+    log_f = tmp_path / "match_history.jsonl"
+    log_f.write_text("".join(f'{{"i":{i},"pad":"aaaaaaaaaa"}}\n' for i in range(200)), encoding="utf-8")
+    assert trim_jsonl_if_oversized(str(log_f), max_bytes=1000, keep_bytes=400)
+    lines = log_f.read_text(encoding="utf-8").splitlines()
+    assert len(lines) >= 5
+    assert lines[0].startswith('{"i":') and lines[-1].startswith('{"i":199,')

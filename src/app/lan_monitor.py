@@ -689,6 +689,7 @@ class LANMonitorServer:
         history_log_path: Optional[str] = None,
         results_provider: Optional[Callable[[], List[Dict[str, Any]]]] = None,
         live_frame_provider: Optional[Callable[[], Optional[Image.Image]]] = None,
+        cached_frame_provider: Optional[Callable[[], Optional[Image.Image]]] = None,
     ):
         self.status_provider = status_provider
         self.summary_provider = summary_provider
@@ -705,6 +706,7 @@ class LANMonitorServer:
         self.history_log_path = history_log_path or os.path.join(_ROOT_DIR, "data", "match_history.jsonl")
         self.results_provider = results_provider
         self.live_frame_provider = live_frame_provider
+        self.cached_frame_provider = cached_frame_provider
         self.port: int = preferred_port
         self.ip_candidates: List[str] = detect_lan_ipv4_candidates()
         self.selected_ip: str = self.ip_candidates[0]
@@ -753,8 +755,17 @@ class LANMonitorServer:
         quality = 82 if hd else 68
         img_rgb: Optional[Image.Image] = None
 
+        # Fast path: serve fresh frame directly from BotController's RAM cache (zero disk I/O!)
+        if not force_live and self.cached_frame_provider is not None:
+            try:
+                cached_im = self.cached_frame_provider()
+                if cached_im is not None:
+                    img_rgb = cached_im.convert("RGB")
+            except Exception:
+                img_rgb = None
+
         use_live = force_live
-        if not use_live:
+        if img_rgb is None and not use_live:
             if not os.path.exists(self.frame_path):
                 use_live = True
             else:
@@ -764,7 +775,7 @@ class LANMonitorServer:
                 except OSError:
                     use_live = True
 
-        if use_live and self.live_frame_provider is not None:
+        if img_rgb is None and use_live and self.live_frame_provider is not None:
             try:
                 live_im = self.live_frame_provider()
                 if live_im is not None:
