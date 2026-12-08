@@ -946,12 +946,15 @@ class AuctionHUDApp:
         self.var_requeue = tk.BooleanVar(value=True)
         self.var_auto_room = tk.BooleanVar(value=True)
         self.var_cloud = tk.BooleanVar(value=True)
+        self.var_bg_click = tk.BooleanVar(value=bool(self.bot_cfg.background_click_mode))
         self.var_topmost = tk.BooleanVar(value=False)
 
         ToggleRow(ctrl_card.body, "全自动键鼠操控 (F8/F9 切换)", self.var_auto, on_color=PAL["green"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(ctrl_card.body, "赛后自动续局匹配", self.var_requeue, on_color=PAL["green"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(ctrl_card.body, "自动换场 (≥320w新贵 / ≥900w富豪)", self.var_auto_room, on_color=PAL["lime"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(ctrl_card.body, "云·绝区零防吞点击模式", self.var_cloud, on_color=PAL["cyan"], command=self._sync_cfg).pack(fill="x")
+        if IS_MACOS:
+            ToggleRow(ctrl_card.body, "后台定向点击 (不抢鼠标/焦点)", self.var_bg_click, on_color=PAL["green"], command=self._sync_cfg).pack(fill="x")
         ToggleRow(
             ctrl_card.body, "窗口置顶 (全自动时建议关)", self.var_topmost, on_color=PAL["amber"],
             command=lambda: self.root.attributes("-topmost", self.var_topmost.get()),
@@ -1243,6 +1246,8 @@ class AuctionHUDApp:
         self.bot_cfg.auto_requeue = self.var_requeue.get()
         self.bot_cfg.auto_room_switch = self.var_auto_room.get()
         self.bot_cfg.cloud_mode = self.var_cloud.get()
+        self.bot_cfg.background_click_mode = self.var_bg_click.get()
+        self.controller.driver.background_click_mode = bool(self.bot_cfg.background_click_mode)
         self.bot_cfg.preferred_hwnd = self._window_map.get(self.var_target_win.get(), None)
         try:
             self.bot_cfg.cloud_latency_ms = max(40, min(1000, int(self.var_rtt.get().strip())))
@@ -1961,6 +1966,7 @@ class AuctionHUDApp:
                 "auto_claim_rewards": bool(cfg.auto_claim_rewards),
                 "auto_keep_red_collection": bool(cfg.auto_keep_red_collection),
                 "cloud_mode": bool(cfg.cloud_mode),
+                "background_click_mode": bool(cfg.background_click_mode),
                 "cloud_latency_ms": int(cfg.cloud_latency_ms),
                 "hard_max_bid_cap": int(cfg.hard_max_bid_cap),
                 "poll_interval_sec": round(float(cfg.poll_interval_sec), 2),
@@ -2256,6 +2262,7 @@ class AuctionHUDApp:
                 "auto_claim_rewards": bool(cfg.auto_claim_rewards),
                 "auto_keep_red_collection": bool(cfg.auto_keep_red_collection),
                 "cloud_mode": bool(cfg.cloud_mode),
+                "background_click_mode": bool(cfg.background_click_mode),
                 "cloud_latency_ms": int(cfg.cloud_latency_ms),
                 "hard_max_bid_cap": int(cfg.hard_max_bid_cap),
                 "poll_interval_sec": round(float(cfg.poll_interval_sec), 2),
@@ -2383,6 +2390,7 @@ class AuctionHUDApp:
         self.var_requeue.set(bool(cfg.auto_requeue))
         self.var_auto_room.set(bool(cfg.auto_room_switch))
         self.var_cloud.set(bool(cfg.cloud_mode))
+        self.var_bg_click.set(bool(cfg.background_click_mode))
         self.var_cap.set(str(int(cfg.hard_max_bid_cap)))
         self.var_rtt.set(str(int(cfg.cloud_latency_ms)))
         if cfg.preferred_hwnd is None:
@@ -2540,6 +2548,7 @@ class AuctionHUDApp:
                 ("auto_claim_rewards", "auto_claim_rewards", "自动领每周奖励"),
                 ("auto_keep_red_collection", "auto_keep_red_collection", "未收录红品自动发仓"),
                 ("cloud_mode", "cloud_mode", "防吞点击"),
+                ("background_click_mode", "background_click_mode", "后台不抢鼠标"),
             ):
                 if key in payload:
                     val_b = bool(payload[key])
@@ -2586,6 +2595,7 @@ class AuctionHUDApp:
 
             self.controller.driver.cloud_mode = cfg.cloud_mode
             self.controller.driver.cloud_latency_ms = cfg.cloud_latency_ms
+            self.controller.driver.background_click_mode = bool(cfg.background_click_mode)
             if changed:
                 cfg.save_user_config()
             self.root.after(0, self._sync_tk_vars_from_cfg)

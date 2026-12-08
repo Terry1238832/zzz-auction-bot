@@ -1225,6 +1225,10 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
                   <div class="sw-meta"><div class="sw-lbl">云游戏防吞点击</div><div class="sw-sub">适配云·绝区零网络延迟补点</div></div>
                   <button class="sw" id="swCloud" data-cfg="cloud_mode" role="switch" aria-checked="false" aria-label="云游戏防吞点击"></button>
                 </div>
+                <div class="sw-row">
+                  <div class="sw-meta"><div class="sw-lbl">后台点击（不抢鼠标）</div><div class="sw-sub">macOS 定向投递事件到云游戏，不动光标不切窗</div></div>
+                  <button class="sw" id="swBgClick" data-cfg="background_click_mode" role="switch" aria-checked="false" aria-label="后台点击（不抢鼠标）"></button>
+                </div>
               </div>
 
               <div class="panel">
@@ -3005,6 +3009,7 @@ dialog.fs-dlg::backdrop{background:rgba(0,0,0,.92)}
     setSw('swAutoRewards', c.auto_claim_rewards);
     setSw('swAutoRed', c.auto_keep_red_collection);
     setSw('swCloud', c.cloud_mode);
+    setSw('swBgClick', c.background_click_mode !== false);
 
     $('cRoomChips').innerHTML = (opt.rooms || ['大众场','新贵场','富豪场']).map(rm =>
       `<button class="chip ${c.room===rm?'active':''}" data-set-room="${esc(rm)}">${esc(rm)}</button>`

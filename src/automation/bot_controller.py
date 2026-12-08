@@ -232,6 +232,7 @@ class BotConfig:
     action_cooldown_sec: float = 1.40
     cloud_mode: bool = True
     cloud_latency_ms: int = 160
+    background_click_mode: bool = True           # macOS: send clicks via CGEventPostToPid without stealing mouse/focus
     max_image_storage_mb: int = 50               # Hard cap for data/live_debug + data/settlement_shots
     debug_frame_disk_interval_sec: float = 300.0 # Write latest_frame.png to disk at most once per N sec (0=RAM only)
     preferred_hwnd: Optional[int] = None
@@ -242,7 +243,7 @@ class BotConfig:
         "rising_upgrade_balance", "rising_downgrade_balance",
         "high_upgrade_balance", "high_downgrade_balance",
         "hard_max_bid_cap", "poll_interval_sec", "action_cooldown_sec",
-        "cloud_mode", "cloud_latency_ms",
+        "cloud_mode", "cloud_latency_ms", "background_click_mode",
         "max_image_storage_mb", "debug_frame_disk_interval_sec",
     )
 
@@ -902,6 +903,7 @@ class AuctionBotController:
         now = time.time()
         self.driver.cloud_mode = self.cfg.cloud_mode
         self.driver.cloud_latency_ms = self.cfg.cloud_latency_ms
+        self.driver.background_click_mode = bool(self.cfg.background_click_mode)
         win: Optional[WindowInfo] = self.driver.find_zzz_window(preferred_hwnd=self.cfg.preferred_hwnd)
         if win is None:
             snap = BotSnapshot(

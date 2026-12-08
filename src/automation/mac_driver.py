@@ -496,12 +496,20 @@ class MacDriver:
         "com.brave.browser",
     )
 
-    def __init__(self, jitter_px: int = 2, cloud_mode: bool = True, cloud_latency_ms: int = 160):
+    def __init__(
+        self,
+        jitter_px: int = 2,
+        cloud_mode: bool = True,
+        cloud_latency_ms: int = 160,
+        background_click_mode: bool = True,
+    ):
         enable_dpi_awareness()
         self.jitter_px = jitter_px
         self.cloud_mode = cloud_mode
         self.cloud_latency_ms = cloud_latency_ms
+        self.background_click_mode = background_click_mode
         self._last_click_time = 0.0
+        self._bg_event_num = int(time.time() * 1000) & 0x7FFF
         self._own_pid = os.getpid()
         self._bundle_cache: Dict[int, str] = {}
         self._is_ios_app_cache: Dict[int, bool] = {}
@@ -796,8 +804,11 @@ class MacDriver:
     def ensure_target_exposed(self, win: WindowInfo, nx: float, ny: float) -> bool:
         """
         Ensure `win` is uncovered at `(nx, ny)` and active before clicking.
-        If our own HUD covers `(nx, ny)`, activate `win` (and lower HUD) first.
+        In `background_click_mode` (`CGEventPostToPid`), skip focusing/raising so the user's
+        foreground app and mouse cursor are never disturbed!
         """
+        if self.background_click_mode and win.pid > 0:
+            return True
         px = int(round(win.left + nx * win.width))
         py = int(round(win.top + ny * win.height))
         self._ensure_not_occluded_by_self(px, py)
@@ -974,9 +985,124 @@ class MacDriver:
     def click_norm(self, win: WindowInfo, nx: float, ny: float, use_mouse_event: bool = False) -> Tuple[int, int]:
         px = int(round(win.left + nx * win.width))
         py = int(round(win.top + ny * win.height))
+        if self.background_click_mode and win.pid > 0:
+            self.click_pid_background(win, nx, ny, stamp_window=True, wake_tap=False)
+            return px, py
         self.click_screen(px, py, use_mouse_event=use_mouse_event, expected_pid=win.pid)
         self.last_click_diag["win_hwnd"] = win.hwnd
         return px, py
+
+    def click_pid_background(
+        self,
+        win: WindowInfo,
+        nx: float,
+        ny: float,
+        stamp_window: bool = True,
+        wake_tap: bool = False,
+        min_cooldown: float = 0.18,
+    ) -> Dict[str, object]:
+        """
+        Send a mouse click directly to `win.pid` via `CGEventPostToPid` WITHOUT moving the
+        real system cursor or activating/focusing `win` (verified live on CloudGame.app!).
+        """
+        now = time.time()
+        if now - self._last_click_time < min_cooldown:
+            time.sleep(min_cooldown - (now - self._last_click_time))
+
+        ax_ok = has_accessibility_permission()
+        px_base = int(round(win.left + nx * win.width))
+        py_base = int(round(win.top + ny * win.height))
+        before_cursor = self.get_cursor_pos()
+        before_fg = self._frontmost_pid()
+        if not ax_ok:
+            diag_na: Dict[str, object] = {
+                "target": [px_base, py_base],
+                "cursor": list(before_cursor),
+                "sendinput_ret": [0, 0],
+                "under_proc": win.process_name,
+                "under_pid": int(win.pid),
+                "fg_hwnd": 0,
+                "fg_pid": before_fg,
+                "win_hwnd": int(win.hwnd),
+                "is_admin": False,
+                "accessibility_ok": False,
+                "screen_capture_ok": has_screen_capture_permission(),
+                "method": "blocked_no_accessibility",
+            }
+            self.last_click_diag = diag_na
+            self._last_click_time = time.time()
+            return diag_na
+
+        tx = float(px_base + random.randint(-self.jitter_px, self.jitter_px))
+        ty = float(py_base + random.randint(-self.jitter_px, self.jitter_px))
+        src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+        hold = random.uniform(0.095, 0.135) if self.cloud_mode else random.uniform(0.050, 0.080)
+
+        def _next_ev_num() -> int:
+            self._bg_event_num = (self._bg_event_num + 1) & 0x7FFF
+            return self._bg_event_num
+
+        ev_num = _next_ev_num()
+
+        def _send(etype: int, x: float, y: float, cstate: Optional[int] = None, dx: int = 0, dy: int = 0) -> int:
+            try:
+                ev = Quartz.CGEventCreateMouseEvent(src, etype, (x, y), Quartz.kCGMouseButtonLeft)
+                if ev is None:
+                    return 0
+                Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventTargetUnixProcessID, int(win.pid))
+                Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventNumber, ev_num)
+                if stamp_window and win.hwnd > 0:
+                    Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventWindowUnderMousePointer, int(win.hwnd))
+                    Quartz.CGEventSetIntegerValueField(
+                        ev, Quartz.kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, int(win.hwnd)
+                    )
+                if cstate is not None:
+                    Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, int(cstate))
+                if dx or dy:
+                    Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventDeltaX, int(dx))
+                    Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventDeltaY, int(dy))
+                Quartz.CGEventPostToPid(int(win.pid), ev)
+                return 1
+            except Exception:
+                return 0
+
+        _send(Quartz.kCGEventMouseMoved, tx - 4.0, ty - 2.0, dx=0, dy=0)
+        time.sleep(0.020)
+        _send(Quartz.kCGEventMouseMoved, tx, ty, dx=4, dy=2)
+        time.sleep(0.040 if self.cloud_mode else 0.020)
+        if wake_tap:
+            _send(Quartz.kCGEventLeftMouseDown, tx, ty, cstate=1)
+            time.sleep(hold)
+            _send(Quartz.kCGEventLeftMouseUp, tx, ty, cstate=1)
+            time.sleep(0.18)
+            ev_num = _next_ev_num()
+        r_dn = _send(Quartz.kCGEventLeftMouseDown, tx, ty, cstate=1)
+        time.sleep(hold)
+        r_up = _send(Quartz.kCGEventLeftMouseUp, tx, ty, cstate=1)
+        if self.cloud_mode:
+            time.sleep(max(0.08, self.cloud_latency_ms / 1000.0))
+        self._last_click_time = time.time()
+
+        after_cursor = self.get_cursor_pos()
+        after_fg = self._frontmost_pid()
+        diag: Dict[str, object] = {
+            "target": [px_base, py_base],
+            "cursor": list(after_cursor),
+            "cursor_moved": before_cursor != after_cursor,
+            "sendinput_ret": [r_dn, r_up],
+            "under_proc": win.process_name,
+            "under_pid": int(win.pid),
+            "win_hwnd": int(win.hwnd),
+            "fg_hwnd": 0,
+            "fg_pid": after_fg,
+            "focus_stolen": before_fg != after_fg,
+            "is_admin": True,
+            "accessibility_ok": True,
+            "screen_capture_ok": has_screen_capture_permission(),
+            "method": "cgevent_post_to_pid",
+        }
+        self.last_click_diag = diag
+        return diag
 
     def click_cloud_button(
         self,
